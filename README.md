@@ -59,7 +59,18 @@ What `install.sh` does:
 5. Registers the background daemon (`~/Library/LaunchAgents/com.vanhieptech.sdd-brain.daemon.plist` on macOS, `~/.config/systemd/user/sdd-brain.service` on Linux).
 6. Runs the full automated test suite (`cli.mjs test`).
 
-Restart Kiro IDE after installation to load both MCP servers.
+Restart Kiro IDE after installation to load both MCP servers, then verify end-to-end on the new machine:
+
+```bash
+./scripts/verify-new-machine.sh
+```
+
+See [PLAYBOOK.md](PLAYBOOK.md) for the complete Kiro IDE & SDLC test playbook (Freshness Barrier, Vietnamese FSD partitioning, Gate, `verify-diff`, Repo Lifecycle, Cold Path, and Troubleshooting).
+
+### Helper Scripts
+
+- `./scripts/verify-new-machine.sh [--workspace <dir>] [--skip-daemon-check]` — Checks prerequisites, global `.gitignore`, Dual-MCP hygiene, daemon status, `cli.mjs test`, `SAMPLE-001` gate, and an isolated CLI E2E smoke flow in `mktemp -d`.
+- `./scripts/cold-path.sh [--workspace <dir>]` — Runs 100% local Graphify `--code-only` + `cluster-only --no-label` with Cloud LLM API keys stripped.
 
 ### Useful Installer Flags
 
@@ -110,6 +121,8 @@ node tools/sdd-brain/cli.mjs remove-repo mfe-fx-transfer --delete
 | `node tools/sdd-brain/cli.mjs daemon` | Run the 3-lane real-time FSEvents daemon |
 | `node tools/sdd-brain/cli.mjs mcp` | Start the stdio JSON-RPC 2.0 MCP server (5 tools) |
 | `node tools/sdd-brain/cli.mjs sync [--compile] [--graphify]` | Sync state, optionally recompile blueprints/DNA or rebuild Graphify (`--code-only`) |
+| `node tools/sdd-brain/cli.mjs compile` | Auto-compile Domain Blueprints, Repo DNA (`.dna.md`), and `shared-primitives.md` (0-token) |
+| `node tools/sdd-brain/cli.mjs partition <featureId>` | Run `<50ms` bilingual Vertical Slice Partitioner on `sdd/requirements/<featureId>/` |
 | `node tools/sdd-brain/cli.mjs gate [featureId]` | Enforce 10-point Pre-Code Readiness Gate |
 | `node tools/sdd-brain/cli.mjs verify-diff [featureId]` | Check Write-Scope (`REUSE_ONLY`), banking invariants, duplicate primitives, missing tests, and code drift |
 | `node tools/sdd-brain/cli.mjs add-repo <url\|name> [--workspace <domain>] [--branch <branch>] [--name <name>] [--skip-tools]` | Clone new repo or warm-restore from `.detached/`, init CodeGraph (`-i`), compile Blueprint/DNA, and update `workspaces/<domain>.code-workspace` |

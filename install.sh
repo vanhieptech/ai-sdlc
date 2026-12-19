@@ -135,6 +135,7 @@ fi
 
 NODE_BIN="$(command -v node)"
 NODE_DIR="$(dirname "${NODE_BIN}")"
+CODEGRAPH_BIN="$(command -v codegraph || echo "codegraph")"
 ENRICHED_PATH="${NODE_DIR}:${HOME}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 OS_NAME="$(uname -s)"
 
@@ -221,9 +222,9 @@ if [[ -f "${MCP_CONFIG}" ]]; then
   echo "[ai-sdlc] Backed up existing MCP config to ${BACKUP_PATH}"
 fi
 
-node - "${MCP_CONFIG}" "${NODE_BIN}" "${CLI_JS}" "${ENRICHED_PATH}" "${WORKSPACE_DIR}" <<'EOF'
+node - "${MCP_CONFIG}" "${NODE_BIN}" "${CODEGRAPH_BIN}" "${CLI_JS}" "${ENRICHED_PATH}" "${WORKSPACE_DIR}" <<'EOF'
 const fs = require('node:fs');
-const [cfgPath, nodeBin, cliJs, enrichedPath, workspaceDir] = process.argv.slice(2);
+const [cfgPath, nodeBin, codegraphBin, cliJs, enrichedPath, workspaceDir] = process.argv.slice(2);
 let data = { mcpServers: {} };
 if (fs.existsSync(cfgPath)) {
   try {
@@ -242,10 +243,14 @@ if (Object.prototype.hasOwnProperty.call(data.mcpServers, 'graphify')) {
   console.log('[ai-sdlc] Removed conflicting graphify MCP entry (use Graphify strictly via CLI --code-only)');
 }
 
-data.mcpServers.codegraph = data.mcpServers.codegraph || {
-  command: 'codegraph',
-  args: ['serve', '--mcp']
-};
+const existingCg = data.mcpServers.codegraph;
+data.mcpServers.codegraph = existingCg
+  ? { ...existingCg, env: { ...(existingCg.env || {}), PATH: enrichedPath } }
+  : {
+      command: codegraphBin,
+      args: ['serve', '--mcp'],
+      env: { PATH: enrichedPath }
+    };
 
 data.mcpServers['sdd-brain'] = {
   command: nodeBin,

@@ -522,6 +522,31 @@ function runWorkspaceHealthTests() {
     fail('S6.05: Sample Feature Gate (SAMPLE-001)', sample ? JSON.stringify(sample.gaps) : 'SAMPLE-001-fx-quote-lock missing');
   }
 
+  // Kiro MCP Dual-Server Hygiene check (no colliding graphify/gitnexus/serena MCP)
+  const mcpPath = path.join(os.homedir(), '.kiro/settings/mcp.json');
+  if (!fs.existsSync(mcpPath)) {
+    ok('S6.06: Kiro MCP Dual-Server Hygiene', 'mcp.json not installed yet');
+  } else {
+    try {
+      const mcp = JSON.parse(fs.readFileSync(mcpPath, 'utf8'));
+      const servers = Object.keys(mcp.mcpServers || {});
+      const hasCg = servers.some(s => /codegraph/i.test(s));
+      const hasSdd = servers.some(s => /sdd-brain/i.test(s));
+      const collisions = servers.filter(s => /(graphify|gitnexus|serena)/i.test(s));
+      if (hasCg && hasSdd && collisions.length === 0) {
+        ok('S6.06: Kiro MCP Dual-Server Hygiene', `Dual MCP clean (${servers.join(', ')})`);
+      } else {
+        const problems = [];
+        if (!hasCg) problems.push('missing codegraph');
+        if (!hasSdd) problems.push('missing sdd-brain');
+        if (collisions.length > 0) problems.push(`colliding MCP(s): ${collisions.join(', ')}`);
+        fail('S6.06: Kiro MCP Dual-Server Hygiene', problems.join('; '));
+      }
+    } catch (err) {
+      fail('S6.06: Kiro MCP Dual-Server Hygiene', `Invalid JSON in ${mcpPath}: ${err.message}`);
+    }
+  }
+
   console.log('\n=== SUITE 6: LIVE WORKSPACE HEALTH CHECKS ===');
   for (const c of checks) console.log(`[${c.status}] ${c.name} — ${c.detail}`);
   return checks.filter(c => c.status === 'FAIL').length;
@@ -574,6 +599,16 @@ if (cmd === 'daemon') {
   startDaemon();
 } else if (cmd === 'mcp') {
   startMcpServer();
+} else if (cmd === 'compile') {
+  const c = compileArchitecture();
+  console.log(`[sdd-brain] Compiled ${c.repos.length} blueprints & ${c.symbols.length} symbols in ${c.durationMs}ms`);
+} else if (cmd === 'partition') {
+  const feat = process.argv[3];
+  if (!feat) {
+    console.error('Usage: cli.mjs partition <FEATURE_ID>');
+    process.exit(1);
+  }
+  console.log(JSON.stringify(partitionFeature(feat), null, 2));
 } else if (cmd === 'sync') {
   if (process.argv.includes('--compile')) {
     const c = compileArchitecture();
@@ -651,6 +686,6 @@ if (cmd === 'daemon') {
     piiAlerts: s.piiAlerts.length
   }, null, 2));
 } else {
-  console.error(`Unknown command: ${cmd}\nUsage: cli.mjs <daemon|mcp|sync [--graphify] [--compile]|gate [featureId]|verify-diff [featureId]|add-repo <url|name> [--workspace <domain>] [--branch <branch>] [--name <name>] [--skip-tools]|remove-repo <name> [--workspace <domain>] [--delete] [--force] [--skip-tools]|test [--unit-only]|status>`);
+  console.error(`Unknown command: ${cmd}\nUsage: cli.mjs <daemon|mcp|compile|partition <featureId>|sync [--graphify] [--compile]|gate [featureId]|verify-diff [featureId]|add-repo <url|name> [--workspace <domain>] [--branch <branch>] [--name <name>] [--skip-tools]|remove-repo <name> [--workspace <domain>] [--delete] [--force] [--skip-tools]|test [--unit-only]|status>`);
   process.exit(1);
 }

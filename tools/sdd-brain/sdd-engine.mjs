@@ -38,8 +38,12 @@ const EXTRA_PATHS = [
   '/bin'
 ];
 
+const CLOUD_LLM_ENV_KEYS = ['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY'];
+const CLEAN_ENV = { ...process.env };
+for (const key of CLOUD_LLM_ENV_KEYS) delete CLEAN_ENV[key];
+
 export const ENRICHED_ENV = {
-  ...process.env,
+  ...CLEAN_ENV,
   PATH: [...new Set([...EXTRA_PATHS, ...(process.env.PATH || '').split(':').filter(Boolean)])].join(':')
 };
 
