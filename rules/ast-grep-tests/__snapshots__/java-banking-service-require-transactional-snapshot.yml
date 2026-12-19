@@ -1,0 +1,47 @@
+id: java-banking-service-require-transactional
+snapshots:
+  "public class FxPaymentService {\n  public void approvePayment(String id) {}\n}\n":
+    labels:
+    - source: public void approvePayment(String id) {}
+      style: primary
+      start: 34
+      end: 74
+    - source: public
+      style: secondary
+      start: 34
+      end: 40
+    - source: approvePayment
+      style: secondary
+      start: 46
+      end: 60
+  "public class PaymentService {\n  public void submitPayment(String id) {}\n  public void reversePayment(String id) {}\n  public void settlePayment(String id) {}\n}\n":
+    labels:
+    - source: public void submitPayment(String id) {}
+      style: primary
+      start: 32
+      end: 71
+    - source: public
+      style: secondary
+      start: 32
+      end: 38
+    - source: submitPayment
+      style: secondary
+      start: 44
+      end: 57
+  "public class PayrollService {\n  public void disburseSalary(String batchId) {\n    payrollClient.post(batchId);\n  }\n}\n":
+    labels:
+    - source: |-
+        public void disburseSalary(String batchId) {
+            payrollClient.post(batchId);
+          }
+      style: primary
+      start: 32
+      end: 113
+    - source: public
+      style: secondary
+      start: 32
+      end: 38
+    - source: disburseSalary
+      style: secondary
+      start: 44
+      end: 58

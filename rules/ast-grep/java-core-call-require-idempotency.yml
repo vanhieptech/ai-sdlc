@@ -1,0 +1,30 @@
+id: java-core-call-require-idempotency
+language: java
+severity: warning
+message: Core posting/payment client calls must pass an idempotency key or client request id (idempotencyKey, IdempotencyKey, clientRequestId, or X-Idempotency-Key).
+note: Include the idempotency argument on *Client.post* / transfer* / execute* and *Gateway.send* calls so retries cannot double-post.
+files:
+  - "**/*.java"
+ignores:
+  - "**/*Test.java"
+  - "**/*Tests.java"
+  - "**/*IT.java"
+  - "**/test/**"
+  - "**/tests/**"
+rule:
+  kind: method_invocation
+  all:
+    - pattern: $CLIENT.$METHOD($$$ARGS)
+    - not:
+        has:
+          stopBy: end
+          any:
+            - kind: identifier
+              regex: "(?i).*(idempotency|clientRequestId|requestId).*"
+            - kind: string_literal
+              regex: "(?i).*(idempotency|clientRequestId|requestId).*"
+constraints:
+  CLIENT:
+    regex: "(?i).*(Client|Gateway)$"
+  METHOD:
+    regex: "(?i)^(post|transfer|execute|send)"

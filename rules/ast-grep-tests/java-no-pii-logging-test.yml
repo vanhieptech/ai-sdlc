@@ -1,0 +1,48 @@
+id: java-no-pii-logging
+valid:
+  - |
+    public class FxPaymentService {
+      void audit(String accountNumber, String orderId) {
+        log.info("posted order {}", orderId);
+        log.info("acct {}", mask(accountNumber));
+        log.info("acct {}", MaskingUtils.maskAccount(accountNumber));
+      }
+    }
+  - |
+    public class AuthService {
+      void audit(String password, String jwt) {
+        logger.warn("login failed for request {}", requestId);
+        System.out.println(mask(password));
+        System.err.println(MaskingUtils.mask(jwt));
+      }
+    }
+  - |
+    public class CustomerService {
+      void audit(Customer customer) {
+        log.debug("status {}", customer.getStatus());
+        log.info("cif scope {}", organizationId);
+      }
+    }
+invalid:
+  - |
+    public class FxPaymentService {
+      void audit(String accountNumber) {
+        log.info("Acc: {}", accountNumber);
+      }
+    }
+  - |
+    public class PayrollService {
+      void audit(String salary, String password) {
+        logger.error("salary {}", salary);
+        System.out.println(password);
+      }
+    }
+  - |
+    public class CardService {
+      void audit(Card card, String jwt, String otp) {
+        log.debug("token={}", jwt);
+        log.warn("otp {}", otp);
+        System.err.println(card.getCardNumber());
+        log.info("cccd {}", customer.getCccd());
+      }
+    }

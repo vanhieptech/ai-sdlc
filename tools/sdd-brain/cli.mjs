@@ -16,6 +16,7 @@ import {
 } from './sdd-engine.mjs';
 import { compileArchitecture, partitionFeature } from './domain-compiler.mjs';
 import { createRepoManager } from './repo-manager.mjs';
+import { resolveAstGrepBin, runAstGrep } from './ast-grep-scan.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const cmd = process.argv[2] || 'status';
@@ -306,6 +307,89 @@ function runIsolatedUnitTests() {
     }
   });
 
+  // Suite 4b: isolated verify-diff + ast-grep E2E sandbox
+  check('S4.02: verifyDiff + ast-grep catches dirty banking edits then passes clean rewrite', () => {
+    const astRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'sdd-brain-ast-'));
+    try {
+      const astHub = path.join(astRoot, 'ai-sdlc');
+      const astSdd = path.join(astHub, 'sdd');
+      const astMem = path.join(astHub, '.kiro/memory');
+      const javaRepo = path.join(astRoot, 'fx-payment-service');
+      const ngRepo = path.join(astRoot, 'mfe-fx-transfer');
+      fs.mkdirSync(path.join(astHub, 'rules/ast-grep'), { recursive: true });
+      fs.mkdirSync(path.join(javaRepo, 'src/main/java'), { recursive: true });
+      fs.mkdirSync(path.join(javaRepo, 'src/test/java'), { recursive: true });
+      fs.mkdirSync(path.join(ngRepo, 'src/app'), { recursive: true });
+      fs.cpSync(path.join(HUB_DIR, 'sgconfig.yml'), path.join(astHub, 'sgconfig.yml'));
+      fs.cpSync(path.join(HUB_DIR, 'rules/ast-grep'), path.join(astHub, 'rules/ast-grep'), { recursive: true });
+
+      fs.writeFileSync(path.join(javaRepo, 'src/main/java/FxPaymentService.java'), 'public class FxPaymentService {\n  public void approvePayment(String id) {}\n}\n');
+      fs.writeFileSync(path.join(javaRepo, 'src/test/java/FxPaymentServiceTest.java'), 'public class FxPaymentServiceTest {}\n');
+      fs.writeFileSync(path.join(ngRepo, 'src/app/fx.service.ts'), 'export class FxService {}\n');
+      for (const repo of [javaRepo, ngRepo]) {
+        sh('git init -b main', repo);
+        sh('git config user.name "Test"', repo);
+        sh('git config user.email "test@local"', repo);
+        sh('git add -A', repo);
+        sh('git commit -m "baseline"', repo);
+      }
+
+      fs.writeFileSync(path.join(javaRepo, 'src/main/java/FxPaymentService.java'), [
+        'public class FxPaymentService {',
+        '  public void approvePayment(String id) {',
+        '    double fxAmount = 100.5;',
+        '    log.info("Acc: {}", accountNumber);',
+        '  }',
+        '}',
+        ''
+      ].join('\n'));
+      fs.writeFileSync(path.join(javaRepo, 'src/test/java/FxPaymentServiceTest.java'), 'public class FxPaymentServiceTest { void t() {} }\n');
+      fs.writeFileSync(path.join(ngRepo, 'src/app/fx.service.ts'), "export class FxService { t = localStorage.getItem('jwt_token'); }\n");
+
+      const dirty = verifyDiff('', {
+        hubDir: astHub, workspaceRoot: astRoot, sddDir: astSdd, memoryDir: astMem, allowNoTests: true
+      });
+      const dirtyIds = dirty.fails.filter(f => f.layer === 'AST_GREP').map(f => f.ruleId);
+      assert.equal(dirty.passed, false);
+      assert.ok(dirtyIds.includes('java-no-float-money'), `missing java-no-float-money in ${dirtyIds.join(',')}`);
+      assert.ok(dirtyIds.includes('java-no-pii-logging'), `missing java-no-pii-logging in ${dirtyIds.join(',')}`);
+      assert.ok(dirtyIds.includes('angular-mfe-no-localstorage-auth'), `missing angular-mfe-no-localstorage-auth in ${dirtyIds.join(',')}`);
+      assert.ok(
+        dirty.fails.concat(dirty.warns).some(f => f.ruleId === 'java-banking-service-require-transactional'),
+        'missing java-banking-service-require-transactional'
+      );
+
+      fs.writeFileSync(path.join(javaRepo, 'src/main/java/FxPaymentService.java'), [
+        'import java.math.BigDecimal;',
+        'public class FxPaymentService {',
+        '  @Transactional',
+        '  public void approvePayment(String id) {',
+        '    BigDecimal fxAmount = new BigDecimal("100.50");',
+        '    log.info("Acc: {}", MaskingUtils.mask(accountNumber));',
+        '  }',
+        '}',
+        ''
+      ].join('\n'));
+      fs.writeFileSync(path.join(ngRepo, 'src/app/fx.service.ts'), [
+        "import { CorpContextService } from '@bank/corp-context';",
+        'export class FxService {',
+        '  constructor(private readonly ctx: CorpContextService) {}',
+        '  cif() { return this.ctx.activeCif(); }',
+        '}',
+        ''
+      ].join('\n'));
+
+      const clean = verifyDiff('', {
+        hubDir: astHub, workspaceRoot: astRoot, sddDir: astSdd, memoryDir: astMem, allowNoTests: true
+      });
+      const cleanAst = clean.fails.concat(clean.warns).filter(f => f.layer === 'AST_GREP');
+      assert.equal(cleanAst.length, 0, `Unexpected ast-grep findings: ${JSON.stringify(cleanAst)}`);
+      assert.equal(clean.fails.filter(f => f.layer === 'BANKING_INVARIANT' || f.layer === 'AST_GREP').length, 0);
+    } finally {
+      fs.rmSync(astRoot, { recursive: true, force: true });
+    }
+  });
+
   console.log('\n=== SUITES 1-4: ISOLATED UNIT TESTS ===');
   for (const r of results) {
     console.log(`[${r.status}] ${r.name}${r.error ? ` -> ${r.error}` : ''}`);
@@ -385,6 +469,25 @@ function runRepoManagerUnitTests() {
   console.log('\n=== REPO MANAGER LIFECYCLE UNIT TESTS ===');
   for (const r of results) console.log(`[${r.status}] ${r.name}${r.error ? ` -> ${r.error}` : ''}`);
   return results.filter(r => r.status === 'FAIL').length;
+}
+
+function runAstGrepRuleSelfTests() {
+  console.log('\n=== SUITE A: ast-grep RULE SELF-TESTS ===');
+  const bin = resolveAstGrepBin();
+  if (!bin) {
+    console.log('[INFO] ast-grep CLI not found; skipping Suite A (regex fallback remains active)');
+    return 0;
+  }
+  const cfg = path.join(HUB_DIR, 'sgconfig.yml');
+  const result = runAstGrep(bin, ['test', '-c', cfg, '--color', 'never'], { cwd: HUB_DIR });
+  if (result.stdout) process.stdout.write(result.stdout.endsWith('\n') ? result.stdout : `${result.stdout}\n`);
+  if (result.status === 0) {
+    console.log('[PASS] S-A.01: ast-grep test -c sgconfig.yml');
+    return 0;
+  }
+  if (result.stderr) process.stderr.write(result.stderr.endsWith('\n') ? result.stderr : `${result.stderr}\n`);
+  console.log(`[FAIL] S-A.01: ast-grep test exited ${result.status}`);
+  return 1;
 }
 
 // ===========================================================================
@@ -532,7 +635,7 @@ function runWorkspaceHealthTests() {
       const servers = Object.keys(mcp.mcpServers || {});
       const hasCg = servers.some(s => /codegraph/i.test(s));
       const hasSdd = servers.some(s => /sdd-brain/i.test(s));
-      const collisions = servers.filter(s => /(graphify|gitnexus|serena)/i.test(s));
+      const collisions = servers.filter(s => /(graphify|gitnexus|serena|ast-grep)/i.test(s));
       if (hasCg && hasSdd && collisions.length === 0) {
         ok('S6.06: Kiro MCP Dual-Server Hygiene', `Dual MCP clean (${servers.join(', ')})`);
       } else {
@@ -619,13 +722,20 @@ if (cmd === 'daemon') {
 } else if (cmd === 'gate') {
   runPreCodeGate(process.argv[3]);
 } else if (cmd === 'verify-diff') {
-  const feat = process.argv[3] || '';
+  const feat = process.argv[3] && !process.argv[3].startsWith('--') ? process.argv[3] : '';
   const allowNoTests = process.argv.includes('--allow-no-tests');
-  const res = verifyDiff(feat, { allowNoTests });
+  const strict = process.argv.includes('--strict');
+  const res = verifyDiff(feat, { allowNoTests, strict });
   console.log(`\n=== POST-CODEGEN DIFF VERIFIER${feat ? ` (${feat})` : ''} ===`);
   console.log(`Dirty repos: ${res.dirtyRepos.map(r => `${r.repo}(${r.files.length})`).join(', ') || 'none'}`);
-  for (const w of res.warns) console.log(`[WARN | ${w.layer}] ${w.repo}/${w.file}: ${w.detail}`);
-  for (const f of res.fails) console.log(`[FAIL | ${f.layer}] ${f.repo}/${f.file}: ${f.detail}`);
+  for (const w of res.warns) {
+    if (w.layer === 'AST_GREP') console.log(`[AST-GREP | WARN] ${w.ruleId} at ${w.repo}/${w.file} — ${w.detail}`);
+    else console.log(`[WARN | ${w.layer}] ${w.repo}/${w.file}: ${w.detail}`);
+  }
+  for (const f of res.fails) {
+    if (f.layer === 'AST_GREP') console.log(`[AST-GREP | ERROR] ${f.ruleId} at ${f.repo}/${f.file} — ${f.detail}`);
+    else console.log(`[FAIL | ${f.layer}] ${f.repo}/${f.file}: ${f.detail}`);
+  }
   if (res.passed) {
     console.log(`[PASS] 0 violations (${res.warns.length} warning(s)). Safe for PR review.`);
     process.exit(0);
@@ -668,11 +778,12 @@ if (cmd === 'daemon') {
     process.exit(1);
   }
 } else if (cmd === 'test') {
+  const astGrepFails = runAstGrepRuleSelfTests();
   const unitFails = runIsolatedUnitTests();
   const repoMgrFails = runRepoManagerUnitTests();
   const mcpFails = await runMcpSmokeTest();
   const liveFails = process.argv.includes('--unit-only') ? 0 : runWorkspaceHealthTests();
-  const totalFails = unitFails + repoMgrFails + mcpFails + liveFails;
+  const totalFails = astGrepFails + unitFails + repoMgrFails + mcpFails + liveFails;
   console.log(`\n[SUMMARY] Failed checks: ${totalFails}`);
   process.exit(totalFails > 0 ? 1 : 0);
 } else if (cmd === 'status') {
@@ -686,6 +797,6 @@ if (cmd === 'daemon') {
     piiAlerts: s.piiAlerts.length
   }, null, 2));
 } else {
-  console.error(`Unknown command: ${cmd}\nUsage: cli.mjs <daemon|mcp|compile|partition <featureId>|sync [--graphify] [--compile]|gate [featureId]|verify-diff [featureId]|add-repo <url|name> [--workspace <domain>] [--branch <branch>] [--name <name>] [--skip-tools]|remove-repo <name> [--workspace <domain>] [--delete] [--force] [--skip-tools]|test [--unit-only]|status>`);
+  console.error(`Unknown command: ${cmd}\nUsage: cli.mjs <daemon|mcp|compile|partition <featureId>|sync [--graphify] [--compile]|gate [featureId]|verify-diff [featureId] [--strict] [--allow-no-tests]|add-repo <url|name> [--workspace <domain>] [--branch <branch>] [--name <name>] [--skip-tools]|remove-repo <name> [--workspace <domain>] [--delete] [--force] [--skip-tools]|test [--unit-only]|status>`);
   process.exit(1);
 }

@@ -1,0 +1,48 @@
+id: java-banking-service-require-transactional
+language: java
+severity: warning
+message: Mutating corporate banking service methods must declare @Transactional on the method or the enclosing class.
+note: Add @Transactional to create/submit/approve/reject/execute/process/post/disburse/lock/cancel/reverse/settle methods, or annotate the service class.
+files:
+  - "**/*PaymentService*.java"
+  - "**/*TransferService*.java"
+  - "**/*ApprovalService*.java"
+  - "**/*FxService*.java"
+  - "**/*PayrollService*.java"
+  - "**/*DisbursementService*.java"
+  - "**/*OnboardingService*.java"
+ignores:
+  - "**/*Test.java"
+  - "**/*Tests.java"
+  - "**/*IT.java"
+  - "**/test/**"
+  - "**/tests/**"
+rule:
+  kind: method_declaration
+  all:
+    - has:
+        kind: modifiers
+        regex: "\\bpublic\\b"
+    - has:
+        field: name
+        regex: "(?i)^(create|submit|approve|reject|execute|process|post|disburse|lock|cancel|reverse|settle)"
+    - not:
+        has:
+          stopBy: end
+          any:
+            - kind: marker_annotation
+            - kind: annotation
+          regex: "Transactional"
+    - not:
+        inside:
+          kind: class_declaration
+          stopBy: end
+          has:
+            kind: modifiers
+            stopBy: neighbor
+            has:
+              stopBy: end
+              any:
+                - kind: marker_annotation
+                - kind: annotation
+              regex: "Transactional"

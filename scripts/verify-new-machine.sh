@@ -108,7 +108,7 @@ const data = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
 const names = Object.keys(data.mcpServers || {});
 const hasCg = names.some(s => /codegraph/i.test(s));
 const hasSdd = names.some(s => /sdd-brain/i.test(s));
-const collisions = names.filter(s => /(graphify|gitnexus|serena)/i.test(s));
+const collisions = names.filter(s => /(graphify|gitnexus|serena|ast-grep)/i.test(s));
 if (!hasCg || !hasSdd || collisions.length > 0) {
   console.error(`servers=[${names.join(', ')}] collisions=[${collisions.join(', ')}]`);
   process.exit(1);

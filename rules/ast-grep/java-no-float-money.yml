@@ -1,0 +1,41 @@
+id: java-no-float-money
+language: java
+severity: error
+message: Financial/FX values must use java.math.BigDecimal with explicit RoundingMode and an ISO-4217 currency code. Do not use double, float, Double, or Float.
+note: Replace floating-point money fields, parameters, locals, and return types with BigDecimal. Round with RoundingMode and persist the ISO-4217 currency code beside the amount.
+files:
+  - "**/*.java"
+ignores:
+  - "**/*Test.java"
+  - "**/*Tests.java"
+  - "**/*IT.java"
+  - "**/test/**"
+  - "**/tests/**"
+rule:
+  any:
+    - all:
+        - any:
+            - kind: field_declaration
+            - kind: local_variable_declaration
+            - kind: formal_parameter
+        - has:
+            stopBy: end
+            any:
+              - kind: floating_point_type
+              - kind: type_identifier
+                regex: "^(Double|Float)$"
+        - has:
+            stopBy: end
+            kind: identifier
+            regex: "(?i).*(amount|amt|balance|fee|rate|fx|price|salary|total|limit|principal|interest|vnd|usd|currency|mdr).*"
+    - all:
+        - kind: method_declaration
+        - has:
+            stopBy: neighbor
+            any:
+              - kind: floating_point_type
+              - kind: type_identifier
+                regex: "^(Double|Float)$"
+        - has:
+            field: name
+            regex: "(?i).*(amount|amt|balance|fee|rate|fx|price|salary|total|limit|principal|interest|vnd|usd|currency|mdr).*"

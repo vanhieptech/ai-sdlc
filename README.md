@@ -4,7 +4,7 @@ Zero-dependency, 100% local, 0-token **AI-SDLC governance engine** for Multi-Rep
 
 - **No local LLM (no Ollama required).**
 - **No cloud LLM API calls or API keys** inside any script.
-- **No `npm install`** — pure Node.js 20+ ESM (`.mjs`).
+- **Zero-dependency core** — `tools/sdd-brain/*.mjs` stays pure Node.js 20+ ESM. `ast-grep` is an optional external CLI installed in user space.
 - **Bank-ready InfoSec:** Global `.gitignore` protection, PII/secret scanner on SDD Markdown and `episodes.jsonl`, zero hardcoded personal paths.
 
 ## Architecture (Hybrid Hot Path + Cold Path)
@@ -52,7 +52,7 @@ cd ai-sdlc && ./install.sh
 ```
 
 What `install.sh` does:
-1. Verifies Node.js >= 20 and `git` (optionally checks `codegraph` and `uv tool install graphifyy`).
+1. Verifies Node.js >= 20 and `git`, then installs `ast-grep` in user space (no Rust, no Homebrew, no sudo): reuse an existing binary, else `npm install --prefix ~/.local/lib/ast-grep @ast-grep/cli`, else a GitHub Releases prebuilt zip.
 2. Idempotently configures `~/.gitignore_global` (`core.excludesfile`) and `<workspace>/.graphifyignore`.
 3. Backs up and safely merges `~/.kiro/settings/mcp.json` (preserves other servers, removes conflicting `graphify` MCP, registers `codegraph` + `sdd-brain` with resolved Node `PATH`).
 4. Runs `node tools/sdd-brain/cli.mjs sync --compile`.
@@ -95,7 +95,9 @@ See [PLAYBOOK.md](PLAYBOOK.md) for the complete Kiro IDE & SDLC test playbook (F
 6. **Post-Codegen Diff Verifier (0-token):**
    ```bash
    node tools/sdd-brain/cli.mjs verify-diff <FEATURE_ID>
+   ast-grep test -c sgconfig.yml
    ```
+   `verify-diff` runs `ast-grep scan` on changed `.java` / `.ts` lines when `ast-grep` and `sgconfig.yml` are present.
 7. **Weekly memory sleep cycle:** Run `@consolidate-memory.md` to promote validated lessons from `.kiro/memory/episodes.jsonl` into `.kiro/steering/`.
 
 ### Managing Multi-Repo Lifecycle
@@ -124,7 +126,7 @@ node tools/sdd-brain/cli.mjs remove-repo mfe-fx-transfer --delete
 | `node tools/sdd-brain/cli.mjs compile` | Auto-compile Domain Blueprints, Repo DNA (`.dna.md`), and `shared-primitives.md` (0-token) |
 | `node tools/sdd-brain/cli.mjs partition <featureId>` | Run `<50ms` bilingual Vertical Slice Partitioner on `sdd/requirements/<featureId>/` |
 | `node tools/sdd-brain/cli.mjs gate [featureId]` | Enforce 10-point Pre-Code Readiness Gate |
-| `node tools/sdd-brain/cli.mjs verify-diff [featureId]` | Check Write-Scope (`REUSE_ONLY`), banking invariants, duplicate primitives, missing tests, and code drift |
+| `node tools/sdd-brain/cli.mjs verify-diff [featureId] [--strict]` | Check Write-Scope (`REUSE_ONLY`), regex + `ast-grep` banking invariants, duplicate primitives, missing tests, and code drift. `--strict` fails on warning-level AST findings |
 | `node tools/sdd-brain/cli.mjs add-repo <url\|name> [--workspace <domain>] [--branch <branch>] [--name <name>] [--skip-tools]` | Clone new repo or warm-restore from `.detached/`, init CodeGraph (`-i`), compile Blueprint/DNA, and update `workspaces/<domain>.code-workspace` |
 | `node tools/sdd-brain/cli.mjs remove-repo <name> [--workspace <domain>] [--delete] [--force] [--skip-tools]` | Guard uncommitted changes, archive Blueprint/DNA, clean `.code-workspace`, detach to `.detached/` (or delete with `--delete`), and rebuild index |
 | `node tools/sdd-brain/cli.mjs test [--unit-only]` | Run isolated unit tests (incl. repo-manager lifecycle), MCP JSON-RPC smoke test, and live workspace health checks |
@@ -137,6 +139,27 @@ node tools/sdd-brain/cli.mjs remove-repo mfe-fx-transfer --delete
 3. `sdd_traceability_matrix` — Full `BRD -> FSD -> LLD -> TASK -> Code` matrix and gap breakdown.
 4. `sdd_partition_feature` — 0-token bilingual Vertical Slice Partitioner (`Top 1-4` repos, `Top 15` symbols).
 5. `sdd_record_lesson` — Cache-safe append to `.kiro/memory/episodes.jsonl` (never edits `.kiro/steering/` mid-task).
+
+## ast-grep Corporate Banking Guardrails
+
+Always invoke the binary as `ast-grep`. The two-letter alias collides with the Linux `setgroups` command. Rules live in `rules/ast-grep/` and are loaded by root `sgconfig.yml`.
+
+| Rule ID | Severity | What it blocks |
+| :--- | :--- | :--- |
+| `java-no-float-money` | error | `double`/`float`/`Double`/`Float` on financial identifiers (`amount`, `fx`, `salary`, …) |
+| `java-no-pii-logging` | error | Raw PII/secrets in SLF4J or `System.out`/`System.err` (masked wrappers allowed) |
+| `java-banking-service-require-transactional` | warning | Mutating `*PaymentService*` / transfer / approval / FX / payroll / disbursement / onboarding methods without `@Transactional` |
+| `java-core-call-require-idempotency` | warning | `*Client.post*` / `transfer*` / `execute*` and `*Gateway.send*` without an idempotency or request-id argument |
+| `angular-mfe-no-localstorage-auth` | error | `localStorage` / `sessionStorage` auth, JWT, CIF, org, session, role keys |
+| `angular-mfe-no-cross-mfe-import` | error | Direct imports of sibling remotes (`mfe-*`, `@mfe/…`) |
+
+```bash
+ast-grep --version
+ast-grep test -c sgconfig.yml
+node tools/sdd-brain/cli.mjs verify-diff <FEATURE_ID>
+```
+
+If `ast-grep` is missing, `verify-diff` logs one `[INFO]` line and keeps the existing regex checks.
 
 ## 10-Point Gap Engine
 

@@ -32,7 +32,7 @@ description: v5 Governed Task Implementer — enforces cli.mjs gate, Repo DNA, S
    - Run targeted unit tests only to keep output compact.
 
 ## STEP 4 — Post-Generation Verification & Spec Sync
-1. Run `node tools/sdd-brain/cli.mjs verify-diff {{FEATURE_ID}}`.
+1. Run `node tools/sdd-brain/cli.mjs verify-diff {{FEATURE_ID}}`. This command now enforces AST-level banking guardrails via `ast-grep scan` (float money, PII logs, `@Transactional`, idempotency, MFE storage/imports) with regex fallback if the CLI is absent.
 2. Fix any reported violations and re-run targeted tests + `verify-diff` until exit code `0`.
 3. Mark `{{TASK_ID}}` as `[x]` in `sdd/development/{{FEATURE_ID}}/tasks.md` and update `[VERIFIED: File:line]` anchors if changed.
 4. Record any newly discovered legacy rule via `sdd-brain:sdd_record_lesson`.

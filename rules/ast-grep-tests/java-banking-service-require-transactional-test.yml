@@ -1,0 +1,37 @@
+id: java-banking-service-require-transactional
+valid:
+  - |
+    public class FxPaymentService {
+      @Transactional
+      public void approvePayment(String id) {}
+      public void findPayment(String id) {}
+    }
+  - |
+    @Transactional
+    public class TransferService {
+      public void executeTransfer(String id) {}
+      public void submitTransfer(String id) {}
+    }
+  - |
+    public class ApprovalService {
+      @Transactional(rollbackFor = Exception.class)
+      public void rejectApproval(String id) {}
+      private void executeInternal() {}
+    }
+invalid:
+  - |
+    public class FxPaymentService {
+      public void approvePayment(String id) {}
+    }
+  - |
+    public class PayrollService {
+      public void disburseSalary(String batchId) {
+        payrollClient.post(batchId);
+      }
+    }
+  - |
+    public class PaymentService {
+      public void submitPayment(String id) {}
+      public void reversePayment(String id) {}
+      public void settlePayment(String id) {}
+    }

@@ -1,0 +1,25 @@
+id: angular-mfe-no-cross-mfe-import
+valid:
+  - |
+    import { CorpContextService } from '@bank/corp-context';
+    import { FxApi } from './fx.api';
+    export class FxPage {}
+  - |
+    import { Router } from '@angular/router';
+    import { ShellEvents } from '@corp/shell-events';
+    export class PayrollPage {}
+  - |
+    import { formatMoney } from '../shared/money';
+    import { environment } from '../../environments/environment';
+    export class TransferPage {}
+invalid:
+  - |
+    import { PayrollWidget } from '../../mfe-payroll/payroll.widget';
+    export class FxPage {}
+  - |
+    import { ApprovalApi } from '@mfe/approval';
+    export class TransferPage {}
+  - |
+    import { FxQuote } from '../../../mfe-fx-transfer/quote';
+    import { OnboardingForm } from '@mfe/onboarding/form';
+    export class ShellLeak {}

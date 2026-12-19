@@ -1,0 +1,20 @@
+id: java-core-call-require-idempotency
+snapshots:
+  "public class DisbursementService {\n  void execute(PostingCommand cmd) {\n    coreClient.executePosting(cmd);\n    settlementGateway.send(cmd);\n  }\n}\n":
+    labels:
+    - source: coreClient.executePosting(cmd)
+      style: primary
+      start: 76
+      end: 106
+  "public class FxPaymentService {\n  void post(PaymentRequest req) {\n    coreClient.postPayment(req);\n  }\n}\n":
+    labels:
+    - source: coreClient.postPayment(req)
+      style: primary
+      start: 70
+      end: 97
+  "public class TransferService {\n  void send(TransferRequest req) {\n    paymentGateway.send(req);\n    coreClient.transfer(req);\n  }\n}\n":
+    labels:
+    - source: paymentGateway.send(req)
+      style: primary
+      start: 70
+      end: 94

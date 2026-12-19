@@ -1,0 +1,33 @@
+id: java-no-pii-logging
+language: java
+severity: error
+message: Do not log raw PII or secrets. Mask account numbers, tax codes, national IDs, salaries, passwords, tokens, OTPs, PINs, and card data before SLF4J or stdout/stderr output.
+note: Wrap sensitive values with an approved masker such as mask(accountNumber) or MaskingUtils.maskAccount(accountNumber). Never pass raw getters like getAccountNumber() into log or println calls.
+files:
+  - "**/*.java"
+ignores:
+  - "**/*Test.java"
+  - "**/*Tests.java"
+  - "**/*IT.java"
+  - "**/test/**"
+  - "**/tests/**"
+rule:
+  kind: identifier
+  regex: "(?i)^(get|is)?(accountNumber|acctNo|stk|taxCode|mst|idCard|cccd|passport|salary|password|passwd|secret|token|jwt|otp|pin|cardNumber|cvv)$"
+  inside:
+    stopBy: end
+    any:
+      - pattern: log.$METHOD($$$ARGS)
+      - pattern: logger.$METHOD($$$ARGS)
+      - pattern: System.out.println($$$ARGS)
+      - pattern: System.err.println($$$ARGS)
+      - pattern: System.out.print($$$ARGS)
+      - pattern: System.err.print($$$ARGS)
+  not:
+    inside:
+      stopBy: end
+      kind: method_invocation
+      has:
+        stopBy: end
+        kind: identifier
+        regex: "(?i).*mask.*"

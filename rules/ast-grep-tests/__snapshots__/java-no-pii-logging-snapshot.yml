@@ -1,0 +1,32 @@
+id: java-no-pii-logging
+snapshots:
+  "public class CardService {\n  void audit(Card card, String jwt, String otp) {\n    log.debug(\"token={}\", jwt);\n    log.warn(\"otp {}\", otp);\n    System.err.println(card.getCardNumber());\n    log.info(\"cccd {}\", customer.getCccd());\n  }\n}\n":
+    labels:
+    - source: jwt
+      style: primary
+      start: 103
+      end: 106
+    - source: log.debug("token={}", jwt)
+      style: secondary
+      start: 81
+      end: 107
+  "public class FxPaymentService {\n  void audit(String accountNumber) {\n    log.info(\"Acc: {}\", accountNumber);\n  }\n}\n":
+    labels:
+    - source: accountNumber
+      style: primary
+      start: 93
+      end: 106
+    - source: "log.info(\"Acc: {}\", accountNumber)"
+      style: secondary
+      start: 73
+      end: 107
+  "public class PayrollService {\n  void audit(String salary, String password) {\n    logger.error(\"salary {}\", salary);\n    System.out.println(password);\n  }\n}\n":
+    labels:
+    - source: salary
+      style: primary
+      start: 107
+      end: 113
+    - source: logger.error("salary {}", salary)
+      style: secondary
+      start: 81
+      end: 114

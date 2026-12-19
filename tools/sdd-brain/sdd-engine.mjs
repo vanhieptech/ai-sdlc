@@ -7,6 +7,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  resolveAstGrepBin,
+  resolveSgConfigPath,
+  scanFilesWithAstGrep,
+  findingOverlapsLines,
+  findingLineRange,
+  normalizeAstGrepSeverity
+} from './ast-grep-scan.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -928,6 +936,44 @@ function collectChangedFiles(repoDir) {
   return [...set].sort();
 }
 
+function matchFindingToChangedFile(findingFile, repoDir, addedByFile) {
+  const raw = String(findingFile || '').replace(/\\/g, '/');
+  const abs = path.resolve(path.isAbsolute(findingFile || '') ? findingFile : path.join(repoDir, findingFile || ''));
+  if (addedByFile.has(abs)) return addedByFile.get(abs);
+  for (const [full, meta] of addedByFile.entries()) {
+    const rel = meta.rel.replace(/\\/g, '/');
+    if (full === abs || raw === rel || raw.endsWith('/' + rel) || abs.endsWith(path.sep + rel.replace(/\//g, path.sep))) {
+      return meta;
+    }
+  }
+  return null;
+}
+
+function collectHeadChangedSourceFiles(repoDir) {
+  const untracked = new Set(collectUntrackedFiles(repoDir));
+  const headDiff = sh('git diff --name-only HEAD', repoDir) || '';
+  const files = [];
+  const seen = new Set();
+  for (const raw of [...headDiff.split(/\r?\n/), ...untracked]) {
+    const rel = raw.trim();
+    if (!rel || seen.has(rel)) continue;
+    if (!/\.(java|ts)$/.test(rel)) continue;
+    const full = path.join(repoDir, rel);
+    if (!fs.existsSync(full) || fs.statSync(full).isDirectory()) continue;
+    seen.add(rel);
+    files.push(rel);
+  }
+  return { files, untracked };
+}
+
+let astGrepFallbackLogged = false;
+
+function logAstGrepFallback(reason) {
+  if (astGrepFallbackLogged) return;
+  astGrepFallbackLogged = true;
+  console.log(`[INFO] ${reason}; falling back to regex banking invariant checks`);
+}
+
 function extractAddedLinesForFile(repoDir, relFile, isUntracked) {
   if (isUntracked) {
     const full = path.join(repoDir, relFile);
@@ -956,6 +1002,7 @@ export function verifyDiff(featureId = '', overrides = {}) {
   const memoryDir = overrides.memoryDir || path.join(hubDir, '.kiro/memory');
   const fingerprintsFile = overrides.fingerprintsFile || path.join(memoryDir, 'code-fingerprints.json');
   const allowNoTests = Boolean(overrides.allowNoTests);
+  const strict = Boolean(overrides.strict);
 
   const engine = createEngine({
     hubDir,
@@ -1040,7 +1087,7 @@ export function verifyDiff(featureId = '', overrides = {}) {
             if (moneyFloatRx.test(text)) {
               fails.push({ layer: 'BANKING_INVARIANT', repo, file: `${norm}:${lineNo}`, detail: `Forbidden floating-point monetary field: ${text.trim()}` });
             }
-            if (piiLogRx.test(text)) {
+            if (piiLogRx.test(text) && !/\b(?:mask\w*|MaskingUtils\.\w+)\s*\(/.test(text)) {
               fails.push({ layer: 'BANKING_INVARIANT', repo, file: `${norm}:${lineNo}`, detail: `Potential PII/secret logged: ${text.trim()}` });
             }
           }
@@ -1064,6 +1111,50 @@ export function verifyDiff(featureId = '', overrides = {}) {
         layer: 'MISSING_TESTS', repo, file: repo,
         detail: `Production *Service/*Validator changed in ${repo} with no accompanying *Test.java or *.spec.ts`
       });
+    }
+
+    const astGrepBin = resolveAstGrepBin(overrides);
+    const sgConfigPath = overrides.sgConfigPath || resolveSgConfigPath(hubDir) || resolveSgConfigPath(HUB_DIR);
+    if (!astGrepBin) {
+      logAstGrepFallback('ast-grep CLI not found');
+    } else if (!sgConfigPath) {
+      logAstGrepFallback('sgconfig.yml not found');
+    } else {
+      const { files: astFiles, untracked: astUntracked } = collectHeadChangedSourceFiles(repoDir);
+      const absFiles = astFiles.map(rel => path.join(repoDir, rel));
+      const findings = scanFilesWithAstGrep({
+        bin: astGrepBin,
+        configPath: sgConfigPath,
+        files: absFiles,
+        cwd: hubDir
+      });
+      const addedByFile = new Map();
+      for (const rel of astFiles) {
+        const isNew = astUntracked.has(rel);
+        const added = extractAddedLinesForFile(repoDir, rel, isNew);
+        addedByFile.set(path.resolve(repoDir, rel), {
+          rel,
+          isNew,
+          lines: new Set(added.map(a => a.lineNo))
+        });
+      }
+      for (const finding of findings) {
+        const meta = matchFindingToChangedFile(finding.file, repoDir, addedByFile);
+        if (!meta) continue;
+        if (!findingOverlapsLines(finding, meta.lines, meta.isNew)) continue;
+        const { start } = findingLineRange(finding);
+        const severity = normalizeAstGrepSeverity(finding);
+        const item = {
+          layer: 'AST_GREP',
+          repo,
+          file: `${meta.rel}:${start}`,
+          ruleId: finding.ruleId || 'unknown-rule',
+          severity,
+          detail: finding.message || finding.ruleId || 'ast-grep finding'
+        };
+        if (severity === 'error' || strict) fails.push(item);
+        else warns.push(item);
+      }
     }
   }
 

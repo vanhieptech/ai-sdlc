@@ -1,0 +1,44 @@
+id: java-no-float-money
+snapshots:
+  "public class FxPaymentService {\n  private double fxAmount;\n  public void approvePayment() {}\n}\n":
+    labels:
+    - source: private double fxAmount;
+      style: primary
+      start: 34
+      end: 58
+    - source: double
+      style: secondary
+      start: 42
+      end: 48
+    - source: fxAmount
+      style: secondary
+      start: 49
+      end: 57
+  "public class PayrollService {\n  public void disburse(Double salaryAmount, float feeRate) {}\n}\n":
+    labels:
+    - source: Double salaryAmount
+      style: primary
+      start: 53
+      end: 72
+    - source: Double
+      style: secondary
+      start: 53
+      end: 59
+    - source: salaryAmount
+      style: secondary
+      start: 60
+      end: 72
+  "public class TransferService {\n  public double getInterest() { return 0d; }\n  void post() {\n    double totalBalance = 100.5;\n    Float usdLimit = 10f;\n  }\n}\n":
+    labels:
+    - source: public double getInterest() { return 0d; }
+      style: primary
+      start: 33
+      end: 75
+    - source: double
+      style: secondary
+      start: 40
+      end: 46
+    - source: getInterest
+      style: secondary
+      start: 47
+      end: 58

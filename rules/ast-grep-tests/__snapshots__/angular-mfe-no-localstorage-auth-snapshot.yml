@@ -1,0 +1,20 @@
+id: angular-mfe-no-localstorage-auth
+snapshots:
+  "export class FxTransferService {\n  token = localStorage.getItem('jwt_token');\n}\n":
+    labels:
+    - source: localStorage.getItem('jwt_token')
+      style: primary
+      start: 43
+      end: 76
+  "export class SessionBridge {\n  persist(cif: string) {\n    sessionStorage.setItem('cifNumber', cif);\n    localStorage.setItem('authToken', 'redacted');\n  }\n}\n":
+    labels:
+    - source: sessionStorage.setItem('cifNumber', cif)
+      style: primary
+      start: 58
+      end: 98
+  "export class ShellLeak {\n  clear() {\n    localStorage.removeItem('userRole');\n    sessionStorage.removeItem('orgPermissions');\n  }\n  read() { return sessionStorage.getItem('sessionUser'); }\n}\n":
+    labels:
+    - source: localStorage.removeItem('userRole')
+      style: primary
+      start: 41
+      end: 76

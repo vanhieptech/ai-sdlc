@@ -1,0 +1,45 @@
+id: java-no-float-money
+valid:
+  - |
+    import java.math.BigDecimal;
+    import java.math.RoundingMode;
+    public class FxQuoteService {
+      private BigDecimal amount;
+      private BigDecimal fxRate;
+      public BigDecimal lockQuote(BigDecimal principal, String currency) {
+        return principal.multiply(fxRate).setScale(2, RoundingMode.HALF_UP);
+      }
+    }
+  - |
+    public class ProgressTracker {
+      private double progressRatio;
+      private double latitude;
+      public double getLatitude() { return latitude; }
+      void update(double completionRatio) {
+        double elapsedRatio = completionRatio;
+      }
+    }
+  - |
+    public class LimitView {
+      private int retryLimit;
+      private long totalCount;
+      public String currencyCode;
+    }
+invalid:
+  - |
+    public class FxPaymentService {
+      private double fxAmount;
+      public void approvePayment() {}
+    }
+  - |
+    public class PayrollService {
+      public void disburse(Double salaryAmount, float feeRate) {}
+    }
+  - |
+    public class TransferService {
+      public double getInterest() { return 0d; }
+      void post() {
+        double totalBalance = 100.5;
+        Float usdLimit = 10f;
+      }
+    }

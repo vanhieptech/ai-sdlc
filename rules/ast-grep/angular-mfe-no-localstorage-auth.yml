@@ -1,0 +1,24 @@
+id: angular-mfe-no-localstorage-auth
+language: typescript
+severity: error
+message: Remote MFEs must not read or write auth tokens, JWT, CIF, or organization context in localStorage or sessionStorage.
+note: Inject the shared singleton CorpContextService from @bank/corp-context. Do not persist JWTs, CIF, roles, or session material in browser storage. Shell bootstrap belongs in auth.service.ts only.
+files:
+  - "**/*.ts"
+ignores:
+  - "**/*.spec.ts"
+  - "**/*.test.ts"
+  - "**/auth.service.ts"
+  - "**/test/**"
+  - "**/tests/**"
+rule:
+  any:
+    - pattern: localStorage.getItem($KEY)
+    - pattern: localStorage.setItem($KEY, $VAL)
+    - pattern: localStorage.removeItem($KEY)
+    - pattern: sessionStorage.getItem($KEY)
+    - pattern: sessionStorage.setItem($KEY, $VAL)
+    - pattern: sessionStorage.removeItem($KEY)
+constraints:
+  KEY:
+    regex: "(?i).*(token|jwt|auth|cif|org|session|user|permission|role).*"

@@ -1,0 +1,43 @@
+id: java-core-call-require-idempotency
+valid:
+  - |
+    public class FxPaymentService {
+      void post(PaymentRequest req, String idempotencyKey) {
+        coreClient.postPayment(req, idempotencyKey);
+      }
+    }
+  - |
+    public class TransferService {
+      void send(TransferRequest req, String clientRequestId) {
+        paymentGateway.send(req, clientRequestId);
+        coreClient.transfer(req, "X-Idempotency-Key");
+      }
+    }
+  - |
+    public class FxPaymentService {
+      void read(String id) {
+        coreClient.getBalance(id);
+        helper.postPayment(id);
+      }
+    }
+invalid:
+  - |
+    public class FxPaymentService {
+      void post(PaymentRequest req) {
+        coreClient.postPayment(req);
+      }
+    }
+  - |
+    public class TransferService {
+      void send(TransferRequest req) {
+        paymentGateway.send(req);
+        coreClient.transfer(req);
+      }
+    }
+  - |
+    public class DisbursementService {
+      void execute(PostingCommand cmd) {
+        coreClient.executePosting(cmd);
+        settlementGateway.send(cmd);
+      }
+    }

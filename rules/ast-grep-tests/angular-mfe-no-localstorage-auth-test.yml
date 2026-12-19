@@ -1,0 +1,38 @@
+id: angular-mfe-no-localstorage-auth
+valid:
+  - |
+    export class FxTransferService {
+      constructor(private readonly ctx: CorpContextService) {}
+      activeCif() { return this.ctx.activeCif(); }
+    }
+  - |
+    export class ThemeService {
+      theme() { return localStorage.getItem('theme'); }
+      save(theme: string) { localStorage.setItem('theme', theme); }
+    }
+  - |
+    import { CorpContextService } from '@bank/corp-context';
+    export class PayrollPage {
+      constructor(private readonly corp: CorpContextService) {}
+      org() { return this.corp.organizationId(); }
+    }
+invalid:
+  - |
+    export class FxTransferService {
+      token = localStorage.getItem('jwt_token');
+    }
+  - |
+    export class SessionBridge {
+      persist(cif: string) {
+        sessionStorage.setItem('cifNumber', cif);
+        localStorage.setItem('authToken', 'redacted');
+      }
+    }
+  - |
+    export class ShellLeak {
+      clear() {
+        localStorage.removeItem('userRole');
+        sessionStorage.removeItem('orgPermissions');
+      }
+      read() { return sessionStorage.getItem('sessionUser'); }
+    }

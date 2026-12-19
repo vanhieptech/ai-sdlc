@@ -1,0 +1,17 @@
+id: angular-mfe-no-cross-mfe-import
+language: typescript
+severity: error
+message: Cross-MFE communication must use Shell Router URLs, typed custom events, or shared singleton libraries (@bank/corp-context). Do not import sibling remote MFEs.
+note: Replace imports from mfe-*, @mfe/*, or relative paths that jump into another remote with Shell routing or @bank/corp-context.
+files:
+  - "**/*.ts"
+ignores:
+  - "**/*.spec.ts"
+  - "**/*.test.ts"
+  - "**/test/**"
+  - "**/tests/**"
+rule:
+  kind: import_statement
+  has:
+    kind: string
+    regex: "(mfe-|@mfe/)"
