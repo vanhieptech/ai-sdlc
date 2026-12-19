@@ -1,0 +1,20 @@
+{
+  "enabled": true,
+  "name": "Banking Safety Check",
+  "description": "Checks edited financial/approval code for BigDecimal, Maker-Checker SoD, tenant isolation, SUSPECT timeout handling, and PII logging.",
+  "version": "1",
+  "when": {
+    "type": "fileEdited",
+    "patterns": [
+      "**/*Payment*.java",
+      "**/*Quote*.java",
+      "**/*Approval*.java",
+      "**/*Payroll*.java",
+      "**/*Transfer*.java"
+    ]
+  },
+  "then": {
+    "type": "askAgent",
+    "prompt": "Verify this edit enforces: (1) BigDecimal + RoundingMode (no float/double money), (2) organizationId/cifNumber tenant isolation, (3) Maker-Checker self-approval block, (4) X-Idempotency-Key and Core timeout -> SUSPECT, (5) Asia/Ho_Chi_Minh server clock, and (6) zero PII in logs."
+  }
+}

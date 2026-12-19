@@ -1,0 +1,20 @@
+{
+  "enabled": true,
+  "name": "Sync Domain Map",
+  "description": "Re-compiles 0-token Domain Blueprints and Repo DNA when core backend/frontend files are saved.",
+  "version": "1",
+  "when": {
+    "type": "fileEdited",
+    "patterns": [
+      "**/*Controller.java",
+      "**/*Service.java",
+      "**/*Enum*.java",
+      "**/federation.config.ts",
+      "**/*.routes.ts"
+    ]
+  },
+  "then": {
+    "type": "askAgent",
+    "prompt": "Run `node tools/sdd-brain/cli.mjs sync --compile` to refresh domain blueprints and Repo DNA, then briefly summarize any newly detected drift alerts."
+  }
+}

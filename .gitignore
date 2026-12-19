@@ -1,0 +1,24 @@
+# --- sdd-brain Runtime State & Generated Caches ---
+.kiro/memory/sdd-state.json
+.kiro/memory/LIVE-DASHBOARD.md
+.kiro/memory/TRACEABILITY-REPORT.md
+.kiro/memory/code-fingerprints.json
+.kiro/memory/*.log
+.kiro/memory/*.tmp
+.kiro/memory/episodes.jsonl
+
+# --- Auto-Compiled Domain Blueprints & Archived Snapshots ---
+sdd/domains/_generated/
+sdd/domains/_archived/
+
+# --- Code Intelligence Indexes & Local Workspace Files ---
+.codegraph/
+graphify-out/
+*.code-workspace
+
+# --- OS / Editor Noise ---
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~

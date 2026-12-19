@@ -1,0 +1,112 @@
+# ai-sdlc (`sdd-brain` v5+)
+
+Zero-dependency, 100% local, 0-token **AI-SDLC governance engine** for Multi-Repo Corporate Banking projects (Spring Boot + Angular MFE) running on **Kiro IDE**.
+
+- **No local LLM (no Ollama required).**
+- **No cloud LLM API calls or API keys** inside any script.
+- **No `npm install`** — pure Node.js 20+ ESM (`.mjs`).
+- **Bank-ready InfoSec:** Global `.gitignore` protection, PII/secret scanner on SDD Markdown and `episodes.jsonl`, zero hardcoded personal paths.
+
+## Architecture (Hybrid Hot Path + Cold Path)
+
+```mermaid
+flowchart TB
+    subgraph EVENTS["3 Event Lanes (Native FSEvents - 0% Idle CPU)"]
+        E1["SDD Markdown edits<br/>(requirements/ design/ development/)"]
+        E2["Local uncommitted code edits"]
+        E3["git pull / merge / checkout<br/>(.git/logs/HEAD - Husky safe)"]
+    end
+
+    subgraph ENGINE["tools/sdd-brain/ (Node 20+ Pure ESM, 0-Token)"]
+        L1["sdd-engine.mjs<br/>10-Point Gap Engine + PII + verifyDiff"]
+        L2["domain-compiler.mjs<br/>Blueprints + Repo DNA + Feature Partitioner"]
+        L3["daemon.mjs<br/>3-Lane Watcher + Repo Lifecycle (ACTIVE/DETACHED)"]
+    end
+
+    subgraph KIRO["Kiro IDE (Exactly 2 Non-Overlapping MCPs)"]
+        CG["codegraph MCP<br/>AST, Callers, Callees"]
+        MCP["sdd-brain MCP<br/><20ms Freshness Barrier + 5 Tools"]
+    end
+
+    E1 --> L1
+    E2 --> L2
+    E3 --> L3
+    L3 --> L1
+    L3 --> L2
+    L1 <--> MCP
+    L2 <--> MCP
+    CG --> AGENT["Kiro Agent"]
+    MCP --> AGENT
+```
+
+> **Note:** Never register Graphify as an MCP server. Graphify CLI runs strictly in `--code-only` mode (0-token Tree-sitter AST) via `cli.mjs sync --graphify` or the daemon.
+
+## One-Command Install (macOS & Linux)
+
+Clone `ai-sdlc` alongside your banking repositories inside a shared parent workspace directory, then run `./install.sh`:
+
+```bash
+mkdir -p ~/workspace/banking && cd ~/workspace/banking
+git clone https://github.com/vanhieptech/ai-sdlc.git
+cd ai-sdlc && ./install.sh
+```
+
+What `install.sh` does:
+1. Verifies Node.js >= 20 and `git` (optionally checks `codegraph` and `uv tool install graphifyy`).
+2. Idempotently configures `~/.gitignore_global` (`core.excludesfile`) and `<workspace>/.graphifyignore`.
+3. Backs up and safely merges `~/.kiro/settings/mcp.json` (preserves other servers, removes conflicting `graphify` MCP, registers `codegraph` + `sdd-brain` with resolved Node `PATH`).
+4. Runs `node tools/sdd-brain/cli.mjs sync --compile`.
+5. Registers the background daemon (`~/Library/LaunchAgents/com.vanhieptech.sdd-brain.daemon.plist` on macOS, `~/.config/systemd/user/sdd-brain.service` on Linux).
+6. Runs the full automated test suite (`cli.mjs test`).
+
+Restart Kiro IDE after installation to load both MCP servers.
+
+### Useful Installer Flags
+
+```bash
+./install.sh --workspace /path/to/repos   # Explicit parent repo folder
+./install.sh --skip-optional-tools        # Skip codegraph/graphify checks
+./install.sh --no-daemon                  # Skip launchd/systemd setup
+./install.sh --verify-only                # Run tests + sample gate only
+./install.sh --uninstall                  # Stop daemon & remove sdd-brain from mcp.json
+```
+
+## Daily SDLC Cheat Sheet
+
+1. **Drop BA docs:** Place `brd.md` and raw `fsd-raw.md` in `sdd/requirements/<FEATURE_ID>/`.
+2. **Align 3 ways:** Run `@sdd-gap-closer.md` in Kiro (uses `sdd_partition_feature` -> outputs structured `fsd.md` + `gap-clarification.md`).
+3. **Design LLD & tasks:** Run `@sdd-generate-lld.md` (reuses `shared-primitives.md`, `<repo>.dna.md`, `golden-references.md`, defines Write-Scope Contract).
+4. **Pre-Code Readiness Gate (0-token):**
+   ```bash
+   node tools/sdd-brain/cli.mjs gate <FEATURE_ID>
+   ```
+5. **Implement one task:** Run `@sdd-implement-task.md` in Kiro (`Search-Before-Write`, Blast Radius check, Repo DNA fidelity).
+6. **Post-Codegen Diff Verifier (0-token):**
+   ```bash
+   node tools/sdd-brain/cli.mjs verify-diff <FEATURE_ID>
+   ```
+7. **Weekly memory sleep cycle:** Run `@consolidate-memory.md` to promote validated lessons from `.kiro/memory/episodes.jsonl` into `.kiro/steering/`.
+
+## CLI Reference
+
+| Command | Description |
+| :--- | :--- |
+| `node tools/sdd-brain/cli.mjs daemon` | Run the 3-lane real-time FSEvents daemon |
+| `node tools/sdd-brain/cli.mjs mcp` | Start the stdio JSON-RPC 2.0 MCP server (5 tools) |
+| `node tools/sdd-brain/cli.mjs sync [--compile] [--graphify]` | Sync state, optionally recompile blueprints/DNA or rebuild Graphify (`--code-only`) |
+| `node tools/sdd-brain/cli.mjs gate [featureId]` | Enforce 10-point Pre-Code Readiness Gate |
+| `node tools/sdd-brain/cli.mjs verify-diff [featureId]` | Check Write-Scope (`REUSE_ONLY`), banking invariants, duplicate primitives, missing tests, and code drift |
+| `node tools/sdd-brain/cli.mjs test [--unit-only]` | Run isolated unit tests, MCP JSON-RPC smoke test, and live workspace health checks |
+| `node tools/sdd-brain/cli.mjs status` | Print compact JSON status overview |
+
+## Exposed MCP Tools (`sdd-brain`)
+
+1. `sdd_get_context` — Guaranteed-latest specs, readiness gate, and dirty repos (`<20ms` barrier).
+2. `sdd_check_drift` — Code drift alerts, detached repo notes, 10-point gaps, PII alerts, and memory stats.
+3. `sdd_traceability_matrix` — Full `BRD -> FSD -> LLD -> TASK -> Code` matrix and gap breakdown.
+4. `sdd_partition_feature` — 0-token bilingual Vertical Slice Partitioner (`Top 1-4` repos, `Top 15` symbols).
+5. `sdd_record_lesson` — Cache-safe append to `.kiro/memory/episodes.jsonl` (never edits `.kiro/steering/` mid-task).
+
+## 10-Point Gap Engine
+
+`UNCOVERED_BR` · `UNCOVERED_FR` · `UNMAPPED_LLD` · `GHOST_REF` · `CODE_DRIFT` (downgraded to `INFO: REPO_DETACHED` when a repo is temporarily removed) · `SCOPE_CREEP` · `AMBIGUOUS_SPEC` · `NUMERIC_CONFLICT` · `MISSING_BANKING_INVARIANT` · `UNANCHORED_LLD`

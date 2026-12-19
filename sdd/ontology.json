@@ -1,0 +1,29 @@
+{
+  "concepts": [
+    {
+      "domain": "fx-payments",
+      "baTerms": ["ngoại tệ", "tỷ giá", "khóa tỷ giá", "chào giá", "cut-off", "mua bán ngoại tệ", "fx quote", "foreign exchange", "quote lock"],
+      "codeAnchors": ["fx-payment-service", "mfe-fx-transfer", "FxQuote", "FxRate", "FX_QUOTE_EXPIRED"]
+    },
+    {
+      "domain": "payroll",
+      "baTerms": ["trả lương", "chi lương", "lương theo lô", "file bảng lương", "che lương", "payroll", "batch salary"],
+      "codeAnchors": ["payroll-service", "mfe-payroll", "PayrollBatch", "PayrollCsvParser", "VIEW_SENSITIVE_SALARY"]
+    },
+    {
+      "domain": "approval",
+      "baTerms": ["người lập lệnh", "người kiểm soát", "người duyệt", "ma trận phê duyệt", "maker", "checker", "duyệt nhiều cấp", "approval matrix"],
+      "codeAnchors": ["approval-service", "ApprovalMatrix", "PENDING_LEVEL", "ROLE_MAKER", "ROLE_APPROVER"]
+    },
+    {
+      "domain": "corporate-onboarding",
+      "baTerms": ["mở tài khoản doanh nghiệp", "định danh doanh nghiệp", "kyb", "người đại diện pháp luật", "cif", "onboarding"],
+      "codeAnchors": ["onboarding-service", "mfe-onboarding", "CorpOnboarding", "KybValidator", "cifNumber"]
+    },
+    {
+      "domain": "merchant",
+      "baTerms": ["đơn vị chấp nhận thanh toán", "merchant", "mid", "tid", "phí mdr", "tài khoản thanh toán merchant", "settlement"],
+      "codeAnchors": ["merchant-service", "mfe-merchant", "MerchantOnboarding", "MdrFee"]
+    }
+  ]
+}

@@ -1,0 +1,19 @@
+{
+  "enabled": true,
+  "name": "API & MFE Contract Guard",
+  "description": "Validates API Gateway prefix, Angular MFE federation boundaries, and cross-repo contracts on save.",
+  "version": "1",
+  "when": {
+    "type": "fileEdited",
+    "patterns": [
+      "**/*Controller.java",
+      "**/*Dto.java",
+      "**/federation.config.ts",
+      "**/*.service.ts"
+    ]
+  },
+  "then": {
+    "type": "askAgent",
+    "prompt": "Review this change for API Gateway path compatibility, DTO backward compatibility, and Angular MFE boundary violations (no sibling mfe-* imports, no direct localStorage JWT access). Report only actionable issues."
+  }
+}

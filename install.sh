@@ -1,0 +1,341 @@
+#!/usr/bin/env bash
+# install.sh — One-command portable installer for ai-sdlc (sdd-brain v5+)
+# Supports macOS (launchd) & Linux (systemd --user)
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+CLI_JS="${SCRIPT_DIR}/tools/sdd-brain/cli.mjs"
+LAUNCHD_LABEL="com.vanhieptech.sdd-brain.daemon"
+PLIST_PATH="${HOME}/Library/LaunchAgents/${LAUNCHD_LABEL}.plist"
+SYSTEMD_DIR="${HOME}/.config/systemd/user"
+SYSTEMD_SERVICE="${SYSTEMD_DIR}/sdd-brain.service"
+MCP_CONFIG="${HOME}/.kiro/settings/mcp.json"
+GITIGNORE_GLOBAL="${HOME}/.gitignore_global"
+
+WORKSPACE_DIR="$(dirname "${SCRIPT_DIR}")"
+SKIP_OPTIONAL=false
+NO_DAEMON=false
+DO_UNINSTALL=false
+VERIFY_ONLY=false
+
+usage() {
+  cat <<'EOF'
+Usage: ./install.sh [OPTIONS]
+
+Options:
+  --workspace <dir>       Parent directory containing sibling git repos (default: parent of ai-sdlc)
+  --skip-optional-tools   Skip optional codegraph / graphifyy CLI checks & installs
+  --no-daemon             Do not register or start the background daemon (launchd / systemd)
+  --verify-only           Run tests and sample gate without modifying system config
+  --uninstall             Unload/remove daemon and strip sdd-brain from Kiro mcp.json
+  -h, --help              Show this help message
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --workspace)
+      [[ $# -ge 2 ]] || { echo "[ERROR] --workspace requires a directory argument" >&2; exit 1; }
+      WORKSPACE_DIR="$(cd "$2" && pwd)"
+      shift 2
+      ;;
+    --skip-optional-tools)
+      SKIP_OPTIONAL=true
+      shift
+      ;;
+    --no-daemon)
+      NO_DAEMON=true
+      shift
+      ;;
+    --uninstall)
+      DO_UNINSTALL=true
+      shift
+      ;;
+    --verify-only)
+      VERIFY_ONLY=true
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "[ERROR] Unknown option: $1" >&2
+      usage
+      exit 1
+      ;;
+  esac
+done
+
+require_cmd() {
+  command -v "$1" >/dev/null 2>&1 || { echo "[ERROR] Required command not found: $1" >&2; exit 1; }
+}
+
+check_node_version() {
+  require_cmd node
+  local major
+  major="$(node -e "process.stdout.write(String(process.versions.node.split('.')[0]))")"
+  if [[ "${major}" -lt 20 ]]; then
+    echo "[ERROR] Node.js >= 20 is required (found v$(node -v))." >&2
+    exit 1
+  fi
+}
+
+uninstall_all() {
+  echo "[ai-sdlc] Uninstalling sdd-brain daemon and Kiro MCP entry..."
+  OS_NAME="$(uname -s)"
+  if [[ "${OS_NAME}" == "Darwin" ]]; then
+    if [[ -f "${PLIST_PATH}" ]]; then
+      launchctl bootout "gui/$(id -u)/${LAUNCHD_LABEL}" >/dev/null 2>&1 || launchctl unload "${PLIST_PATH}" >/dev/null 2>&1 || true
+      rm -f "${PLIST_PATH}"
+      echo "[ai-sdlc] Removed launchd agent: ${PLIST_PATH}"
+    fi
+  elif [[ "${OS_NAME}" == "Linux" ]]; then
+    if [[ -f "${SYSTEMD_SERVICE}" ]]; then
+      if command -v systemctl >/dev/null 2>&1; then
+        systemctl --user disable --now sdd-brain.service >/dev/null 2>&1 || true
+      fi
+      rm -f "${SYSTEMD_SERVICE}"
+      echo "[ai-sdlc] Removed systemd user service: ${SYSTEMD_SERVICE}"
+    fi
+  fi
+
+  if [[ -f "${MCP_CONFIG}" ]] && command -v node >/dev/null 2>&1; then
+    node - "${MCP_CONFIG}" <<'EOF'
+const fs = require('node:fs');
+const cfgPath = process.argv[2];
+const raw = fs.readFileSync(cfgPath, 'utf8');
+const data = JSON.parse(raw);
+if (data.mcpServers && Object.prototype.hasOwnProperty.call(data.mcpServers, 'sdd-brain')) {
+  delete data.mcpServers['sdd-brain'];
+  fs.writeFileSync(cfgPath, JSON.stringify(data, null, 2) + '\n');
+  console.log('[ai-sdlc] Removed sdd-brain from ' + cfgPath + ' (other MCP servers preserved)');
+} else {
+  console.log('[ai-sdlc] No sdd-brain entry found in ' + cfgPath);
+}
+EOF
+  fi
+  echo "[ai-sdlc] Uninstall complete."
+}
+
+if [[ "${DO_UNINSTALL}" == "true" ]]; then
+  uninstall_all
+  exit 0
+fi
+
+check_node_version
+require_cmd git
+
+if [[ "${VERIFY_ONLY}" == "true" ]]; then
+  echo "[ai-sdlc] Running verification-only mode (workspace: ${WORKSPACE_DIR})..."
+  SDD_WORKSPACE_ROOT="${WORKSPACE_DIR}" node "${CLI_JS}" test
+  SDD_WORKSPACE_ROOT="${WORKSPACE_DIR}" node "${CLI_JS}" gate SAMPLE-001-fx-quote-lock
+  exit 0
+fi
+
+NODE_BIN="$(command -v node)"
+NODE_DIR="$(dirname "${NODE_BIN}")"
+ENRICHED_PATH="${NODE_DIR}:${HOME}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+OS_NAME="$(uname -s)"
+
+echo "[ai-sdlc] Installing sdd-brain v5+"
+echo "  Hub:       ${SCRIPT_DIR}"
+echo "  Workspace: ${WORKSPACE_DIR}"
+echo "  Node:      ${NODE_BIN} ($(node -v))"
+
+# 1. Optional tools (CodeGraph CLI & Graphify CLI strictly --code-only)
+if [[ "${SKIP_OPTIONAL}" == "false" ]]; then
+  if ! command -v codegraph >/dev/null 2>&1; then
+    echo "[ai-sdlc] Checking CodeGraph CLI..."
+    echo "  [WARN] 'codegraph' not found on PATH. Install with: npm i -g @colbymchenry/codegraph"
+  else
+    echo "[ai-sdlc] Found codegraph: $(command -v codegraph)"
+  fi
+
+  if ! command -v graphify >/dev/null 2>&1; then
+    if command -v uv >/dev/null 2>&1; then
+      echo "[ai-sdlc] Installing graphifyy via uv (strictly --code-only usage, no MCP registration)..."
+      uv tool install graphifyy || echo "  [WARN] uv tool install graphifyy failed; continuing without Graphify."
+    else
+      echo "  [WARN] 'graphify' and 'uv' not found. Optional install: uv tool install graphifyy"
+    fi
+  else
+    echo "[ai-sdlc] Found graphify: $(command -v graphify)"
+  fi
+fi
+
+# 2. Idempotent global .gitignore & workspace .graphifyignore
+touch "${GITIGNORE_GLOBAL}"
+node - "${GITIGNORE_GLOBAL}" <<'EOF'
+const fs = require('node:fs');
+const file = process.argv[2];
+const current = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+const lines = new Set(current.split(/\r?\n/).map(l => l.trim()));
+const required = [
+  '.codegraph/',
+  'graphify-out/',
+  '.graphifyignore',
+  '.kiro/',
+  '*.code-workspace'
+];
+const missing = required.filter(r => !lines.has(r));
+if (missing.length > 0) {
+  const prefix = current.length > 0 && !current.endsWith('\n') ? '\n' : '';
+  const block = '\n# --- ai-sdlc / sdd-brain (Local Only) ---\n' + missing.join('\n') + '\n';
+  fs.writeFileSync(file, current + prefix + block);
+  console.log('[ai-sdlc] Updated ' + file + ' (+' + missing.length + ' entries)');
+} else {
+  console.log('[ai-sdlc] Global gitignore already up to date: ' + file);
+}
+EOF
+git config --global core.excludesfile "${GITIGNORE_GLOBAL}"
+
+GRAPHIFY_IGNORE="${WORKSPACE_DIR}/.graphifyignore"
+if [[ ! -f "${GRAPHIFY_IGNORE}" ]]; then
+  cat > "${GRAPHIFY_IGNORE}" <<'EOF'
+node_modules/
+target/
+build/
+dist/
+.angular/
+.git/
+.codegraph/
+graphify-out/
+**/*.min.js
+**/*.map
+**/package-lock.json
+**/yarn.lock
+EOF
+  echo "[ai-sdlc] Created ${GRAPHIFY_IGNORE}"
+else
+  echo "[ai-sdlc] Preserved existing ${GRAPHIFY_IGNORE}"
+fi
+
+# 3. Safe merge of Kiro MCP config (~/.kiro/settings/mcp.json)
+mkdir -p "$(dirname "${MCP_CONFIG}")"
+if [[ -f "${MCP_CONFIG}" ]]; then
+  BACKUP_PATH="${MCP_CONFIG}.bak.$(date +%Y%m%d%H%M%S)"
+  cp "${MCP_CONFIG}" "${BACKUP_PATH}"
+  echo "[ai-sdlc] Backed up existing MCP config to ${BACKUP_PATH}"
+fi
+
+node - "${MCP_CONFIG}" "${NODE_BIN}" "${CLI_JS}" "${ENRICHED_PATH}" "${WORKSPACE_DIR}" <<'EOF'
+const fs = require('node:fs');
+const [cfgPath, nodeBin, cliJs, enrichedPath, workspaceDir] = process.argv.slice(2);
+let data = { mcpServers: {} };
+if (fs.existsSync(cfgPath)) {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+    if (parsed && typeof parsed === 'object') data = parsed;
+  } catch (err) {
+    console.error('[ERROR] Existing MCP config is invalid JSON: ' + cfgPath);
+    process.exit(1);
+  }
+}
+if (!data.mcpServers || typeof data.mcpServers !== 'object') data.mcpServers = {};
+
+// Prevent tool collision: never keep Graphify registered as an MCP server
+if (Object.prototype.hasOwnProperty.call(data.mcpServers, 'graphify')) {
+  delete data.mcpServers.graphify;
+  console.log('[ai-sdlc] Removed conflicting graphify MCP entry (use Graphify strictly via CLI --code-only)');
+}
+
+data.mcpServers.codegraph = data.mcpServers.codegraph || {
+  command: 'codegraph',
+  args: ['serve', '--mcp']
+};
+
+data.mcpServers['sdd-brain'] = {
+  command: nodeBin,
+  args: [cliJs, 'mcp'],
+  env: {
+    PATH: enrichedPath,
+    SDD_WORKSPACE_ROOT: workspaceDir
+  }
+};
+
+fs.writeFileSync(cfgPath, JSON.stringify(data, null, 2) + '\n');
+console.log('[ai-sdlc] Updated Kiro MCP config: ' + cfgPath);
+EOF
+
+# 4. Initial compile & sync
+mkdir -p "${SCRIPT_DIR}/.kiro/memory"
+chmod +x "${CLI_JS}"
+SDD_WORKSPACE_ROOT="${WORKSPACE_DIR}" "${NODE_BIN}" "${CLI_JS}" sync --compile
+
+# 5. Background Daemon (macOS launchd / Linux systemd --user)
+if [[ "${NO_DAEMON}" == "false" ]]; then
+  LOG_OUT="${SCRIPT_DIR}/.kiro/memory/daemon.out.log"
+  LOG_ERR="${SCRIPT_DIR}/.kiro/memory/daemon.err.log"
+
+  if [[ "${OS_NAME}" == "Darwin" ]]; then
+    mkdir -p "$(dirname "${PLIST_PATH}")"
+    cat > "${PLIST_PATH}" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>${LAUNCHD_LABEL}</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>${NODE_BIN}</string>
+    <string>${CLI_JS}</string>
+    <string>daemon</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>${ENRICHED_PATH}</string>
+    <key>SDD_WORKSPACE_ROOT</key>
+    <string>${WORKSPACE_DIR}</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>${LOG_OUT}</string>
+  <key>StandardErrorPath</key>
+  <string>${LOG_ERR}</string>
+</dict>
+</plist>
+EOF
+    launchctl bootout "gui/$(id -u)/${LAUNCHD_LABEL}" >/dev/null 2>&1 || true
+    launchctl bootstrap "gui/$(id -u)" "${PLIST_PATH}" || launchctl load -w "${PLIST_PATH}"
+    echo "[ai-sdlc] Installed & started launchd agent: ${LAUNCHD_LABEL}"
+  elif [[ "${OS_NAME}" == "Linux" ]]; then
+    mkdir -p "${SYSTEMD_DIR}"
+    cat > "${SYSTEMD_SERVICE}" <<EOF
+[Unit]
+Description=ai-sdlc sdd-brain v5+ Real-Time Daemon
+After=default.target
+
+[Service]
+Type=simple
+Environment="PATH=${ENRICHED_PATH}"
+Environment="SDD_WORKSPACE_ROOT=${WORKSPACE_DIR}"
+ExecStart=${NODE_BIN} ${CLI_JS} daemon
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target
+EOF
+    if command -v systemctl >/dev/null 2>&1; then
+      systemctl --user daemon-reload
+      systemctl --user enable --now sdd-brain.service
+      echo "[ai-sdlc] Installed & started systemd user service: sdd-brain.service"
+    else
+      echo "  [WARN] systemctl not found; start daemon manually: SDD_WORKSPACE_ROOT=${WORKSPACE_DIR} node ${CLI_JS} daemon"
+    fi
+  fi
+else
+  echo "[ai-sdlc] Skipped daemon setup (--no-daemon)."
+fi
+
+# 6. Full automated verification (Suites 1-6)
+echo "[ai-sdlc] Running full verification suite..."
+SDD_WORKSPACE_ROOT="${WORKSPACE_DIR}" "${NODE_BIN}" "${CLI_JS}" test
+echo ""
+echo "[ai-sdlc] Installation complete! Restart Kiro IDE to load codegraph + sdd-brain MCP."

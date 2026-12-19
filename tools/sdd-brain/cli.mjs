@@ -1,0 +1,528 @@
+#!/usr/bin/env node
+// tools/sdd-brain/cli.mjs
+// Unified CLI: daemon | mcp | sync | gate | verify-diff | test | status
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import readline from 'node:readline';
+import { fileURLToPath } from 'node:url';
+import { startDaemon } from './daemon.mjs';
+import { startMcpServer } from './mcp-server.mjs';
+import {
+  HUB_DIR, WORKSPACE_ROOT, SDD_DIR, STEERING_DIR,
+  createEngine, discoverRepos, checkStaleness, syncAll, parseFrontmatter, verifyDiff, sh
+} from './sdd-engine.mjs';
+import { compileArchitecture, partitionFeature } from './domain-compiler.mjs';
+
+const __filename = fileURLToPath(import.meta.url);
+const cmd = process.argv[2] || 'status';
+
+// ===========================================================================
+// SUITES 1-4: ISOLATED os.tmpdir() UNIT TESTS
+// ===========================================================================
+function runIsolatedUnitTests() {
+  const results = [];
+  const check = (name, fn) => {
+    try {
+      fn();
+      results.push({ status: 'PASS', name });
+    } catch (err) {
+      results.push({ status: 'FAIL', name, error: err.message });
+    }
+  };
+
+  // Suite 1: 10-Point Gap Engine + PII + CLEAN-100
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'sdd-brain-gap-'));
+  try {
+    const tmpHub = path.join(tmpRoot, 'ai-sdlc');
+    const tmpSdd = path.join(tmpHub, 'sdd');
+    const tmpMem = path.join(tmpHub, '.kiro/memory');
+    const tmpRepo = path.join(tmpRoot, 'fx-payment-service');
+    const tmpGraphDir = path.join(tmpRoot, 'graphify-out');
+
+    fs.mkdirSync(path.join(tmpRepo, '.git'), { recursive: true });
+    fs.mkdirSync(path.join(tmpRepo, 'src/main/java'), { recursive: true });
+    fs.mkdirSync(tmpGraphDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpRepo, 'src/main/java/FxQuoteValidator.java'),
+      'public class FxQuoteValidator {\n  // line 2\n  public void validate() {}\n}\n'
+    );
+    fs.writeFileSync(
+      path.join(tmpGraphDir, 'graph.json'),
+      JSON.stringify({ nodes: [{ id: 'FxQuoteValidator', label: 'FxQuoteValidator' }] })
+    );
+
+    const writeDoc = (rel, content) => {
+      const full = path.join(tmpSdd, rel);
+      fs.mkdirSync(path.dirname(full), { recursive: true });
+      fs.writeFileSync(full, content);
+    };
+
+    writeDoc('requirements/SYNTH-999/brd.md', `
+# BRD: FX Quote Lock
+- **BR-01**: Corporate client locks FX quote up to 60s; reject after 16:30.
+- **BR-02**: Every FX payment requires Maker-Checker limit authorization.
+`);
+    writeDoc('requirements/SYNTH-999/fsd.md', `
+# FSD: FX Quote Lock
+- **FR-01** (ref: BR-01): Lock quote up to 120s, cut-off at 17:00. [AMBIGUOUS] Error code TBD.
+- **FR-02** (ref: BR-01): Display quote history for SME (retention policy TBA).
+`);
+    writeDoc('design/SYNTH-999/lld.md', `
+# LLD: FX Quote Lock
+- **LLD-01** (ref: FR-01, BR-99): Endpoint \`POST /api/v1/fx/lock\` [SYMBOL: FxQuoteValidator] [SYMBOL: DeletedGhostService] [VERIFIED: MissingFile.java:10] [VERIFIED: FxQuoteValidator.java:999]
+- **LLD-02** (ref: FR-01): Background batch handler without anchor or dev task.
+- **LLD-03**: Extra Redis cache not in FSD [NEW_SYMBOL: FxRedisCache].
+`);
+    writeDoc('development/SYNTH-999/tasks.md', `
+- [x] **TASK-01** (ref: LLD-01): Update validator [VERIFIED: FxQuoteValidator.java:2]
+- [ ] **TASK-02**: Unrequested refactor without LLD link.
+`);
+
+    // Deliberate PII fixture in episodes.jsonl (synthetic fake key)
+    fs.mkdirSync(tmpMem, { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpMem, 'episodes.jsonl'),
+      JSON.stringify({ ts: new Date().toISOString(), domain: 'sec', rule: 'api_key=FakeTestSecret999999', severity: 'critical' }) + '\n'
+    );
+
+    writeDoc('requirements/CLEAN-100/brd.md', `
+# BRD: Clean FX Quote
+- **BR-01**: Lock FX quote for 60s under Maker-Checker control.
+`);
+    writeDoc('requirements/CLEAN-100/fsd.md', `
+# FSD: Clean FX Quote
+- **FR-01** (ref: BR-01): Validate TTL 60s and block expired approvals.
+`);
+    writeDoc('design/CLEAN-100/lld.md', `
+# LLD: Clean FX Quote
+- **LLD-01** (ref: FR-01): Use \`BigDecimal\` with \`RoundingMode.HALF_UP\`, enforce \`organizationId\` (CIF isolation), enforce Maker-Checker SoD, evaluate TTL in \`Asia/Ho_Chi_Minh\` via \`X-Server-Time\`, send \`X-Idempotency-Key\` (timeout -> \`SUSPECT\`). [SYMBOL: FxQuoteValidator] [VERIFIED: FxQuoteValidator.java:2]
+`);
+    writeDoc('development/CLEAN-100/tasks.md', `
+- [x] **TASK-01** (ref: LLD-01): Implement FX quote lock [VERIFIED: FxQuoteValidator.java:2]
+`);
+
+    const engine = createEngine({
+      hubDir: tmpHub, workspaceRoot: tmpRoot, sddDir: tmpSdd, memoryDir: tmpMem,
+      graphifyJson: path.join(tmpGraphDir, 'graph.json'), skipAutoGraphify: true
+    });
+    const state = engine.syncAll({ rebuildGraphify: false, autoInitCodegraph: false });
+    const synth = state.features['SYNTH-999'];
+    const clean = state.features['CLEAN-100'];
+    const hasGap = (type, idPart = '') =>
+      synth.gaps.some(g => g.type === type && (!idPart || g.id.includes(idPart) || g.detail.includes(idPart)));
+
+    check('S1.01: UNCOVERED_BR (BR-02)', () => assert.ok(hasGap('UNCOVERED_BR', 'BR-02')));
+    check('S1.02: UNCOVERED_FR (FR-02)', () => assert.ok(hasGap('UNCOVERED_FR', 'FR-02')));
+    check('S1.03: UNMAPPED_LLD (LLD-02)', () => assert.ok(hasGap('UNMAPPED_LLD', 'LLD-02')));
+    check('S1.04: GHOST_REF (BR-99)', () => assert.ok(hasGap('GHOST_REF', 'BR-99')));
+    check('S1.05: CODE_DRIFT (missing file, line drift, missing symbol)', () => {
+      assert.ok(hasGap('CODE_DRIFT', 'MissingFile.java'));
+      assert.ok(hasGap('CODE_DRIFT', 'FxQuoteValidator.java:999'));
+      assert.ok(hasGap('CODE_DRIFT', 'DeletedGhostService'));
+    });
+    check('S1.06: SCOPE_CREEP (orphan LLD-03 & TASK-02)', () => {
+      assert.ok(hasGap('SCOPE_CREEP', 'LLD-03'));
+      assert.ok(hasGap('SCOPE_CREEP', 'TASK-02'));
+    });
+    check('S1.07: AMBIGUOUS_SPEC ([AMBIGUOUS]/TBD/TBA)', () => assert.ok(hasGap('AMBIGUOUS_SPEC')));
+    check('S1.08: NUMERIC_CONFLICT (60s/16:30 vs 120s/17:00)', () => assert.ok(hasGap('NUMERIC_CONFLICT', 'BR-01<->FR-01')));
+    check('S1.09: MISSING_BANKING_INVARIANT (BigDecimal)', () => assert.ok(hasGap('MISSING_BANKING_INVARIANT', 'BigDecimal')));
+    check('S1.10: UNANCHORED_LLD (LLD-02)', () => assert.ok(hasGap('UNANCHORED_LLD', 'LLD-02')));
+    check('S1.11: PII scanner flags secret in episodes.jsonl', () => assert.ok(state.piiAlerts.some(p => p.doc.includes('episodes.jsonl'))));
+    check('S1.12: SYNTH-999 blocked & CLEAN-100 passes with 0 gaps', () => {
+      assert.equal(synth.readyForCode, false);
+      assert.equal(clean.gaps.length, 0, `Unexpected gaps: ${JSON.stringify(clean.gaps)}`);
+      assert.equal(clean.readyForCode, true);
+      assert.equal(clean.coverage.endToEndBrPct, 100);
+    });
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+
+  // Suite 2: Domain Compiler + Vietnamese BA FSD Partitioner
+  check('S2.01: domain-compiler generates blueprint, DNA, shared-primitives & slices VN FSD', () => {
+    const dcRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'sdd-brain-dc-'));
+    try {
+      const dcHub = path.join(dcRoot, 'ai-sdlc');
+      const dcSdd = path.join(dcHub, 'sdd');
+      const dcMem = path.join(dcHub, '.kiro/memory');
+      const javaRepo = path.join(dcRoot, 'fx-payment-service');
+      const ngRepo = path.join(dcRoot, 'mfe-fx-transfer');
+      const commonRepo = path.join(dcRoot, 'common-banking-lib');
+
+      fs.mkdirSync(path.join(javaRepo, '.git'), { recursive: true });
+      fs.mkdirSync(path.join(javaRepo, 'src/main/java/com/acme/fx/dto'), { recursive: true });
+      fs.writeFileSync(path.join(javaRepo, 'pom.xml'), '<project><properties><java.version>21</java.version><spring-boot.version>3.3.5</spring-boot.version></properties></project>');
+      fs.writeFileSync(path.join(javaRepo, 'src/main/java/com/acme/fx/dto/FxQuoteDto.java'), 'public record FxQuoteDto(String id) {}');
+      fs.writeFileSync(path.join(javaRepo, 'src/main/java/com/acme/fx/FxQuoteController.java'), '@RestController\n@RequestMapping("/api/v1/fx")\npublic class FxQuoteController {}');
+
+      fs.mkdirSync(path.join(commonRepo, '.git'), { recursive: true });
+      fs.mkdirSync(path.join(commonRepo, 'src/main/java/com/acme/common'), { recursive: true });
+      fs.writeFileSync(path.join(commonRepo, 'src/main/java/com/acme/common/MakerChecker.java'), 'public @interface MakerChecker {}');
+
+      fs.mkdirSync(path.join(ngRepo, '.git'), { recursive: true });
+      fs.mkdirSync(path.join(ngRepo, 'src/app'), { recursive: true });
+      fs.writeFileSync(path.join(ngRepo, 'package.json'), JSON.stringify({ dependencies: { '@angular/core': '^19.0.0' }, devDependencies: { typescript: '~5.6.0' } }));
+      fs.writeFileSync(path.join(ngRepo, 'src/app/fx.component.ts'), "import { inject, signal } from '@angular/core';\n@Component({ standalone: true, selector: 'corp-fx' })\nexport class FxQuoteComponent { count = signal(0); }");
+
+      fs.mkdirSync(path.join(dcSdd, 'requirements/FX-200'), { recursive: true });
+      fs.writeFileSync(path.join(dcSdd, 'ontology.json'), JSON.stringify({
+        concepts: [{ domain: 'fx-payments', baTerms: ['khóa tỷ giá', 'ngoại tệ'], codeAnchors: ['fx-payment-service', 'mfe-fx-transfer', 'FxQuote'] }]
+      }));
+      fs.writeFileSync(path.join(dcSdd, 'requirements/FX-200/fsd-raw.md'), '# Yêu cầu\nKhách hàng doanh nghiệp khóa tỷ giá ngoại tệ trong 60s.\n');
+
+      const opts = { workspaceRoot: dcRoot, sddDir: dcSdd, memoryDir: dcMem, stateFile: path.join(dcMem, 'sdd-state.json') };
+      compileArchitecture(opts);
+      const bp = fs.readFileSync(path.join(dcSdd, 'domains/_generated/fx-payment-service.blueprint.md'), 'utf8');
+      const javaDna = fs.readFileSync(path.join(dcSdd, 'domains/_generated/fx-payment-service.dna.md'), 'utf8');
+      const ngDna = fs.readFileSync(path.join(dcSdd, 'domains/_generated/mfe-fx-transfer.dna.md'), 'utf8');
+      const prims = fs.readFileSync(path.join(dcSdd, 'domains/_generated/shared-primitives.md'), 'utf8');
+      assert.ok(bp.includes('FxQuoteController'));
+      assert.ok(javaDna.includes('Java `21`') && javaDna.includes('Java `record`'));
+      assert.ok(ngDna.includes('Angular `^19.0.0`') && ngDna.includes('Standalone'));
+      assert.ok(prims.includes('@MakerChecker'));
+
+      const slice = partitionFeature('FX-200', opts);
+      assert.ok(slice.matchedBusinessDomains.some(d => d.domain === 'fx-payments'));
+      assert.ok(slice.partitionedRepos.some(r => r.repo === 'fx-payment-service'));
+      assert.ok(slice.partitionedRepos.some(r => r.repo === 'mfe-fx-transfer'));
+      assert.ok(slice.durationMs < 500);
+    } finally {
+      fs.rmSync(dcRoot, { recursive: true, force: true });
+    }
+  });
+
+  // Suite 3: Repo Lifecycle ACTIVE -> DETACHED -> RE-ATTACHED (warm restore)
+  check('S3.01: Repo lifecycle ACTIVE -> DETACHED (no false CODE_DRIFT) -> RE-ATTACHED warm restore', () => {
+    const lcRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'sdd-brain-lc-'));
+    const lcPark = fs.mkdtempSync(path.join(os.tmpdir(), 'sdd-brain-park-'));
+    const lcParkedRepo = path.join(lcPark, 'payroll-service');
+    try {
+      const lcHub = path.join(lcRoot, 'ai-sdlc');
+      const lcSdd = path.join(lcHub, 'sdd');
+      const lcMem = path.join(lcHub, '.kiro/memory');
+      const lcRepo = path.join(lcRoot, 'payroll-service');
+      fs.mkdirSync(path.join(lcRepo, 'src/main/java'), { recursive: true });
+      fs.mkdirSync(path.join(lcRepo, '.codegraph'), { recursive: true });
+      fs.writeFileSync(path.join(lcRepo, 'src/main/java/PayrollService.java'), 'public class PayrollService {}\n');
+      sh('git init -b main', lcRepo);
+      sh('git config user.name "Test"', lcRepo);
+      sh('git config user.email "test@local"', lcRepo);
+      sh('git add -A', lcRepo);
+      sh('git commit -m "init"', lcRepo);
+
+      const writeLc = (rel, body) => {
+        const full = path.join(lcSdd, rel);
+        fs.mkdirSync(path.dirname(full), { recursive: true });
+        fs.writeFileSync(full, body);
+      };
+      writeLc('requirements/PAY-1/brd.md', '- **BR-01**: Batch payroll disbursement.\n');
+      writeLc('requirements/PAY-1/fsd.md', '- **FR-01** (ref: BR-01): Validate payroll batch.\n');
+      writeLc('design/PAY-1/lld.md', '- **LLD-01** (ref: FR-01): BigDecimal organizationId Maker-Checker idempotencyKey Asia/Ho_Chi_Minh [SYMBOL: PayrollService] [VERIFIED: PayrollService.java:1]\n');
+
+      const opts = { hubDir: lcHub, workspaceRoot: lcRoot, sddDir: lcSdd, memoryDir: lcMem, stateFile: path.join(lcMem, 'sdd-state.json'), skipAutoGraphify: true };
+      const lcEngine = createEngine(opts);
+      compileArchitecture(opts);
+      const sActive = lcEngine.syncAll({ rebuildGraphify: false });
+      assert.equal(sActive.repoRegistry['payroll-service'].status, 'ACTIVE');
+      assert.equal(sActive.driftAlerts.length, 0);
+
+      fs.renameSync(lcRepo, lcParkedRepo);
+      compileArchitecture(opts);
+      const sDetached = lcEngine.syncAll({ rebuildGraphify: false });
+      assert.equal(sDetached.repoRegistry['payroll-service'].status, 'DETACHED');
+      assert.equal(sDetached.driftAlerts.length, 0);
+      assert.ok(sDetached.detachedNotes.some(n => n.type === 'REPO_DETACHED' && n.id === 'PayrollService.java'));
+      assert.equal(sDetached.features['PAY-1'].readyForCode, true);
+      assert.ok(fs.existsSync(path.join(lcSdd, 'domains/_archived/payroll-service.blueprint.md')));
+
+      fs.renameSync(lcParkedRepo, lcRepo);
+      const recompiled = compileArchitecture(opts);
+      assert.ok(recompiled.warmRestored.includes('payroll-service'));
+      assert.ok(fs.existsSync(path.join(lcSdd, 'domains/_generated/payroll-service.blueprint.md')));
+      assert.ok(fs.existsSync(path.join(lcSdd, 'domains/_generated/payroll-service.dna.md')));
+    } finally {
+      fs.rmSync(lcRoot, { recursive: true, force: true });
+      fs.rmSync(lcPark, { recursive: true, force: true });
+    }
+  });
+
+  // Suite 4: verifyDiff catches banking violations, REUSE_ONLY breach, missing tests
+  check('S4.01: verifyDiff catches REUSE_ONLY, double money, PII log, localStorage JWT & missing tests', () => {
+    const vdRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'sdd-brain-vd-'));
+    try {
+      const vdHub = path.join(vdRoot, 'ai-sdlc');
+      const vdSdd = path.join(vdHub, 'sdd');
+      const vdMem = path.join(vdHub, '.kiro/memory');
+      const vdRepo = path.join(vdRoot, 'fx-svc');
+      fs.mkdirSync(path.join(vdRepo, 'src/main/java'), { recursive: true });
+      fs.mkdirSync(path.join(vdRepo, 'src/app'), { recursive: true });
+      fs.writeFileSync(path.join(vdRepo, 'src/main/java/SharedGuard.java'), 'public class SharedGuard {}\n');
+      fs.writeFileSync(path.join(vdRepo, 'src/main/java/FxService.java'), 'public class FxService {}\n');
+      fs.writeFileSync(path.join(vdRepo, 'src/app/fx.service.ts'), 'export class FxService {}\n');
+      sh('git init -b main', vdRepo);
+      sh('git config user.name "Test"', vdRepo);
+      sh('git config user.email "test@local"', vdRepo);
+      sh('git add -A', vdRepo);
+      sh('git commit -m "baseline"', vdRepo);
+
+      fs.mkdirSync(path.join(vdSdd, 'design/FX-99'), { recursive: true });
+      fs.writeFileSync(path.join(vdSdd, 'design/FX-99/lld.md'), '# LLD\n| **`REUSE_ONLY`** | Do not touch | `SharedGuard` |\n');
+
+      fs.writeFileSync(path.join(vdRepo, 'src/main/java/SharedGuard.java'), 'public class SharedGuard { // edited\n}\n');
+      fs.writeFileSync(path.join(vdRepo, 'src/main/java/FxService.java'), 'public class FxService {\n  double amount = 1.0;\n  void f(String accountNumber) { log.info("acct " + accountNumber); }\n}\n');
+      fs.writeFileSync(path.join(vdRepo, 'src/app/fx.service.ts'), "export class FxService { t = localStorage.getItem('jwt_token'); }\n");
+
+      const res = verifyDiff('FX-99', { hubDir: vdHub, workspaceRoot: vdRoot, sddDir: vdSdd, memoryDir: vdMem });
+      assert.equal(res.passed, false);
+      assert.ok(res.fails.some(f => f.layer === 'WRITE_SCOPE' && f.file.includes('SharedGuard.java')));
+      assert.ok(res.fails.some(f => f.layer === 'BANKING_INVARIANT' && f.detail.includes('floating-point')));
+      assert.ok(res.fails.some(f => f.layer === 'BANKING_INVARIANT' && f.detail.includes('PII')));
+      assert.ok(res.fails.some(f => f.layer === 'BANKING_INVARIANT' && f.detail.includes('localStorage')));
+      assert.ok(res.fails.some(f => f.layer === 'MISSING_TESTS'));
+    } finally {
+      fs.rmSync(vdRoot, { recursive: true, force: true });
+    }
+  });
+
+  console.log('\n=== SUITES 1-4: ISOLATED UNIT TESTS ===');
+  for (const r of results) {
+    console.log(`[${r.status}] ${r.name}${r.error ? ` -> ${r.error}` : ''}`);
+  }
+  return results.filter(r => r.status === 'FAIL').length;
+}
+
+// ===========================================================================
+// SUITE 5: MCP JSON-RPC PROTOCOL SMOKE TEST
+// ===========================================================================
+async function runMcpSmokeTest() {
+  const tmpWs = fs.mkdtempSync(path.join(os.tmpdir(), 'sdd-brain-mcp-'));
+  const expectedTools = [
+    'sdd_get_context',
+    'sdd_check_drift',
+    'sdd_traceability_matrix',
+    'sdd_partition_feature',
+    'sdd_record_lesson'
+  ];
+
+  const child = spawn(process.execPath, [__filename, 'mcp'], {
+    env: { ...process.env, SDD_WORKSPACE_ROOT: tmpWs },
+    stdio: ['pipe', 'pipe', 'pipe']
+  });
+
+  const pending = new Map();
+  const rl = readline.createInterface({ input: child.stdout, terminal: false });
+  rl.on('line', (line) => {
+    try {
+      const msg = JSON.parse(line);
+      if (msg.id !== undefined && pending.has(msg.id)) {
+        pending.get(msg.id)(msg);
+        pending.delete(msg.id);
+      }
+    } catch {}
+  });
+
+  const rpc = (id, method, params = {}) => new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`Timeout waiting for ${method}`)), 5000);
+    pending.set(id, (msg) => { clearTimeout(timer); resolve(msg); });
+    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+  });
+
+  let failed = 0;
+  console.log('\n=== SUITE 5: MCP JSON-RPC SMOKE TEST ===');
+  try {
+    const initRes = await rpc(1, 'initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'smoke-test', version: '1.0' } });
+    assert.equal(initRes.result?.serverInfo?.name, 'sdd-brain');
+    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
+    console.log('[PASS] S5.01: MCP initialize handshake OK');
+
+    const listRes = await rpc(2, 'tools/list');
+    const names = (listRes.result?.tools || []).map(t => t.name).sort();
+    assert.deepEqual(names, [...expectedTools].sort(), `Expected 5 tools, got: ${names.join(', ')}`);
+    console.log(`[PASS] S5.02: MCP tools/list returned exact 5 tools (${names.join(', ')})`);
+
+    const callRes = await rpc(3, 'tools/call', { name: 'sdd_get_context', arguments: { featureOrDomain: 'SAMPLE-001' } });
+    const parsed = JSON.parse(callRes.result?.content?.[0]?.text || '{}');
+    assert.equal(parsed.freshness?.alwaysLatest, true);
+    console.log('[PASS] S5.03: MCP tools/call sdd_get_context returned fresh JSON payload');
+  } catch (err) {
+    failed++;
+    console.log(`[FAIL] S5: MCP smoke test failed -> ${err.message}`);
+  } finally {
+    rl.close();
+    child.stdin.end();
+    child.kill('SIGTERM');
+    fs.rmSync(tmpWs, { recursive: true, force: true });
+  }
+  return failed;
+}
+
+// ===========================================================================
+// SUITE 6: LIVE WORKSPACE HEALTH CHECKS
+// ===========================================================================
+function runWorkspaceHealthTests() {
+  const checks = [];
+  const ok = (name, detail = '') => checks.push({ status: 'PASS', name, detail });
+  const fail = (name, detail = '') => checks.push({ status: 'FAIL', name, detail });
+
+  // Global gitignore
+  const ignoreFile = sh('git config --global core.excludesfile')?.replace(/^~/, os.homedir());
+  if (ignoreFile && fs.existsSync(ignoreFile) && fs.readFileSync(ignoreFile, 'utf8').includes('.codegraph/')) {
+    ok('S6.01: Global Gitignore', `Covers .codegraph/ (${ignoreFile})`);
+  } else {
+    fail('S6.01: Global Gitignore', 'Missing .codegraph/ entry in core.excludesfile');
+  }
+
+  // Clean sibling repos
+  const repos = discoverRepos();
+  const leakRx = /(?:^|\/)(?:\.codegraph|graphify-out|\.kiro)\//;
+  const leaked = repos.filter(r => {
+    const tracked = sh('git ls-files', path.join(WORKSPACE_ROOT, r)) || '';
+    return tracked.split(/\r?\n/).some(line => leakRx.test(line));
+  });
+  if (leaked.length === 0) ok('S6.02: Clean Sibling Repos', `${repos.length} sibling repo(s) clean`);
+  else fail('S6.02: Clean Sibling Repos', `Tracked AI artifacts in: ${leaked.join(', ')}`);
+
+  // Steering YAML & token budget (always <= 2000, domain <= 1200)
+  let steeringErr = null;
+  let alwaysTokens = 0;
+  if (fs.existsSync(STEERING_DIR)) {
+    for (const f of fs.readdirSync(STEERING_DIR).filter(n => n.endsWith('.md'))) {
+      const raw = fs.readFileSync(path.join(STEERING_DIR, f), 'utf8');
+      const fm = parseFrontmatter(raw);
+      if (!fm.inclusion) { steeringErr = `${f} missing frontmatter inclusion`; break; }
+      const tokens = Math.ceil(raw.length / 3.8);
+      if (fm.inclusion === 'always') alwaysTokens += tokens;
+    }
+  }
+  if (!steeringErr && alwaysTokens <= 2000) ok('S6.03: Steering YAML & Token Budget', `inclusion:always total ~${alwaysTokens} tokens (<=2000)`);
+  else fail('S6.03: Steering YAML & Token Budget', steeringErr || `always tokens ${alwaysTokens} exceeds 2000`);
+
+  // <100ms freshness probe
+  const probeFile = path.join(SDD_DIR, '.freshness-probe.md');
+  try {
+    syncAll({ rebuildGraphify: false });
+    const tWait = Date.now();
+    while (Date.now() - tWait < 12) {}
+    fs.writeFileSync(probeFile, '# Probe\n');
+    const t0 = Date.now();
+    const probe = checkStaleness();
+    const elapsed = Date.now() - t0;
+    if (probe.stale && probe.reasons.some(r => r.includes('.freshness-probe.md')) && elapsed < 100) {
+      ok('S6.04: Real-Time Freshness Barrier', `Detected edit in ${elapsed}ms (<100ms)`);
+    } else {
+      fail('S6.04: Real-Time Freshness Barrier', `stale=${probe.stale}, elapsed=${elapsed}ms`);
+    }
+  } finally {
+    if (fs.existsSync(probeFile)) fs.unlinkSync(probeFile);
+    syncAll({ rebuildGraphify: false });
+  }
+
+  // Sample feature gate check
+  const sampleState = syncAll({ rebuildGraphify: false });
+  const sample = sampleState.features['SAMPLE-001-fx-quote-lock'];
+  if (sample && sample.readyForCode && sampleState.piiAlerts.length === 0) {
+    ok('S6.05: Sample Feature Gate (SAMPLE-001)', `READY (Blockers:${sample.gapSummary.blockers}, Highs:${sample.gapSummary.highs})`);
+  } else {
+    fail('S6.05: Sample Feature Gate (SAMPLE-001)', sample ? JSON.stringify(sample.gaps) : 'SAMPLE-001-fx-quote-lock missing');
+  }
+
+  console.log('\n=== SUITE 6: LIVE WORKSPACE HEALTH CHECKS ===');
+  for (const c of checks) console.log(`[${c.status}] ${c.name} — ${c.detail}`);
+  return checks.filter(c => c.status === 'FAIL').length;
+}
+
+// ===========================================================================
+// PRE-CODE READINESS GATE
+// ===========================================================================
+function runPreCodeGate(featureId) {
+  const state = syncAll({ rebuildGraphify: false, autoInitCodegraph: false });
+  if (state.piiAlerts.length > 0) {
+    console.error('[GATE BLOCKED] PII/Secret detected:', state.piiAlerts);
+    process.exit(1);
+  }
+
+  const q = (featureId || '').toLowerCase();
+  const targets = q
+    ? Object.values(state.features).filter(f => f.id.toLowerCase() === q || f.id.toLowerCase().includes(q))
+    : Object.values(state.features);
+
+  if (targets.length === 0) {
+    console.error(`[GATE ERROR] Feature "${featureId || '*'}" not found in sdd/.`);
+    process.exit(1);
+  }
+
+  let blocked = false;
+  console.log('\n=== PRE-CODE READINESS GATE ===');
+  for (const f of targets) {
+    console.log(`[${f.readyForCode ? 'PASS' : 'BLOCKED'}] ${f.id} | BRD->FSD:${f.coverage.brdToFsdPct ?? '—'}% | FSD->LLD:${f.coverage.fsdToLldPct ?? '—'}% | Blockers:${f.gapSummary.blockers} | Highs:${f.gapSummary.highs}`);
+    if (!f.readyForCode) {
+      blocked = true;
+      for (const g of f.gaps.filter(x => x.severity === 'BLOCKER' || x.severity === 'HIGH')) {
+        console.log(`   - [${g.severity} | ${g.type}] ${g.id}: ${g.detail}`);
+      }
+    }
+  }
+
+  if (blocked) {
+    console.log('\n=> Action: Run @sdd-gap-closer.md in Kiro to resolve gaps before generating code.');
+    process.exit(1);
+  }
+  console.log('\n=> ALL CLEAR: Spec & LLD aligned. Safe to generate tasks/code.');
+  process.exit(0);
+}
+
+// ===========================================================================
+// COMMAND ROUTER
+// ===========================================================================
+if (cmd === 'daemon') {
+  startDaemon();
+} else if (cmd === 'mcp') {
+  startMcpServer();
+} else if (cmd === 'sync') {
+  if (process.argv.includes('--compile')) {
+    const c = compileArchitecture();
+    console.log(`[sdd-brain] Compiled ${c.repos.length} blueprints & ${c.symbols.length} symbols in ${c.durationMs}ms`);
+  }
+  const s = syncAll({ rebuildGraphify: process.argv.includes('--graphify'), autoInitCodegraph: process.argv.includes('--init-codegraph') });
+  console.log(`[sdd-brain] Synced in ${s.durationMs}ms | Gaps:${s.traceabilityGaps.length} | Drift:${s.driftAlerts.length} | PII:${s.piiAlerts.length}`);
+} else if (cmd === 'gate') {
+  runPreCodeGate(process.argv[3]);
+} else if (cmd === 'verify-diff') {
+  const feat = process.argv[3] || '';
+  const allowNoTests = process.argv.includes('--allow-no-tests');
+  const res = verifyDiff(feat, { allowNoTests });
+  console.log(`\n=== POST-CODEGEN DIFF VERIFIER${feat ? ` (${feat})` : ''} ===`);
+  console.log(`Dirty repos: ${res.dirtyRepos.map(r => `${r.repo}(${r.files.length})`).join(', ') || 'none'}`);
+  for (const w of res.warns) console.log(`[WARN | ${w.layer}] ${w.repo}/${w.file}: ${w.detail}`);
+  for (const f of res.fails) console.log(`[FAIL | ${f.layer}] ${f.repo}/${f.file}: ${f.detail}`);
+  if (res.passed) {
+    console.log(`[PASS] 0 violations (${res.warns.length} warning(s)). Safe for PR review.`);
+    process.exit(0);
+  }
+  console.log(`[BLOCKED] ${res.fails.length} violation(s) found. Fix before committing/PR.`);
+  process.exit(1);
+} else if (cmd === 'test') {
+  const unitFails = runIsolatedUnitTests();
+  const mcpFails = await runMcpSmokeTest();
+  const liveFails = process.argv.includes('--unit-only') ? 0 : runWorkspaceHealthTests();
+  const totalFails = unitFails + mcpFails + liveFails;
+  console.log(`\n[SUMMARY] Failed checks: ${totalFails}`);
+  process.exit(totalFails > 0 ? 1 : 0);
+} else if (cmd === 'status') {
+  const s = syncAll({ rebuildGraphify: false });
+  console.log(JSON.stringify({
+    hubDir: HUB_DIR,
+    workspaceRoot: WORKSPACE_ROOT,
+    syncedAt: s.lastSyncIso,
+    repos: Object.keys(s.repos).length,
+    features: Object.fromEntries(Object.entries(s.features).map(([k, f]) => [k, { readyForCode: f.readyForCode, gaps: f.gapSummary }])),
+    piiAlerts: s.piiAlerts.length
+  }, null, 2));
+} else {
+  console.error(`Unknown command: ${cmd}\nUsage: cli.mjs <daemon|mcp|sync [--graphify] [--compile]|gate [featureId]|verify-diff [featureId]|test [--unit-only]|status>`);
+  process.exit(1);
+}
