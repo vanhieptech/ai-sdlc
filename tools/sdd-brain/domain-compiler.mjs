@@ -4,9 +4,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  WORKSPACE_ROOT, SDD_DIR, MEMORY_DIR, STATE_FILE, IGNORE_DIRS,
+  HUB_DIR, WORKSPACE_ROOT, SDD_DIR, MEMORY_DIR, STATE_FILE, IGNORE_DIRS,
   atomicWrite, sh
 } from './sdd-engine.mjs';
+import { discoverSddDocuments, loadSchemaConfig } from './schema-adapter.mjs';
 
 export const GENERATED_DIR = path.join(SDD_DIR, 'domains/_generated');
 export const ARCHIVED_DIR = path.join(SDD_DIR, 'domains/_archived');
@@ -499,9 +500,53 @@ export function partitionFeature(featureId, overrides = {}) {
     : { concepts: [] };
 
   const { resolvedId, dir: reqDir } = resolveFeatureReqDir(sddDir, featureId);
-  const reqFiles = walk(reqDir, n => n.endsWith('.md'), ignoreSet);
+  let reqFiles = walk(reqDir, n => n.endsWith('.md'), ignoreSet);
   if (reqFiles.length === 0) {
-    return { error: `No requirement .md files found in sdd/requirements/${featureId}/` };
+    const hubDir = overrides.hubDir || path.dirname(sddDir) || HUB_DIR;
+    const schema = loadSchemaConfig(hubDir);
+    const discovered = discoverSddDocuments({
+      hubDir,
+      workspaceRoot,
+      config: schema,
+      ignoreDirs: ignoreSet
+    });
+    const q = String(featureId || '').toLowerCase();
+    const matched = discovered.filter(d => {
+      const posix = d.absPath.split(path.sep).join('/');
+      const featGuess = posix.includes('/.kiro/specs/')
+        ? path.basename(path.dirname(d.absPath))
+        : (posix.match(/\/openspec\/changes\/([^/]+)\//)?.[1]
+          || posix.match(/\/docs\/([^/]+)/)?.[1]
+          || '');
+      return featGuess.toLowerCase() === q || featGuess.toLowerCase().includes(q) || d.relPath.toLowerCase().includes(q);
+    });
+    const reqLike = matched.filter(d => {
+      const base = path.basename(d.absPath).toLowerCase();
+      return d.preset === 'kiro-ears' ? base === 'requirements.md'
+        : d.preset === 'openspec' ? (base === 'proposal.md' || base === 'spec.md')
+          : /(brd|fsd|requirements?)/.test(base);
+    });
+    reqFiles = (reqLike.length ? reqLike : matched).map(d => d.absPath);
+    if (reqFiles.length === 0 && fs.existsSync(stateFile)) {
+      try {
+        const state = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+        const feat = Object.values(state.features || {}).find(f =>
+          String(f.id || '').toLowerCase() === q || String(f.id || '').toLowerCase().includes(q)
+        );
+        if (feat?.absFiles?.length) reqFiles = feat.absFiles.filter(f => fs.existsSync(f));
+        else if (feat?.files?.length) {
+          reqFiles = feat.files.map(rel => {
+            const hubGuess = path.join(sddDir, rel);
+            if (fs.existsSync(hubGuess)) return hubGuess;
+            const wsGuess = path.join(workspaceRoot, rel);
+            return fs.existsSync(wsGuess) ? wsGuess : null;
+          }).filter(Boolean);
+        }
+      } catch {}
+    }
+  }
+  if (reqFiles.length === 0) {
+    return { error: `No requirement .md files found for feature ${featureId}` };
   }
 
   const rawText = reqFiles.map(f => fs.readFileSync(f, 'utf8')).join('\n');
@@ -564,7 +609,7 @@ export function partitionFeature(featureId, overrides = {}) {
   return {
     featureId: resolvedId,
     durationMs: Date.now() - started,
-    sourceDocs: reqFiles.map(f => path.relative(sddDir, f)),
+    sourceDocs: reqFiles.map(f => f.startsWith(sddDir) ? path.relative(sddDir, f) : path.relative(workspaceRoot, f)),
     matchedBusinessDomains: matchedDomains,
     partitionedRepos: targetRepos,
     candidateEntrypointsAndSymbols: scoredSymbols.slice(0, 15).map(s => ({

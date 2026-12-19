@@ -4,10 +4,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  WORKSPACE_ROOT, SDD_DIR, STEERING_DIR, EPISODES_FILE, IGNORE_DIRS,
+  HUB_DIR, WORKSPACE_ROOT, SDD_DIR, STEERING_DIR, EPISODES_FILE, IGNORE_DIRS,
   discoverRepos, syncAll, notifyMac
 } from './sdd-engine.mjs';
 import { compileArchitecture } from './domain-compiler.mjs';
+import { loadSchemaConfig, isConfiguredSddPath } from './schema-adapter.mjs';
 
 const watchers = new Map();
 let timerSdd = null;
@@ -17,10 +18,18 @@ let isSyncing = false;
 let queuedOptions = null;
 let lastHealthSig = '';
 
+function isSddMarkdownEvent(filename = '') {
+  if (!filename || !filename.endsWith('.md')) return false;
+  const config = loadSchemaConfig(HUB_DIR);
+  return isConfiguredSddPath(filename, config);
+}
+
 function isIgnoredPath(filename = '') {
   if (!filename) return true;
+  if (isSddMarkdownEvent(filename)) return false;
   const parts = filename.split(path.sep);
   if (parts.some(p => IGNORE_DIRS.has(p))) return true;
+  if (parts.includes('.kiro') && !parts.includes('specs')) return true;
   if (/(\.swp|\.tmp|~|\.DS_Store|\.lock)$/.test(filename)) return true;
   return false;
 }
@@ -84,6 +93,12 @@ function attachRepoWatchers(repoName) {
   // Lane 2: Local uncommitted code edits (2s debounce)
   try {
     const codeWatcher = fs.watch(repoDir, { recursive: true }, (_event, filename) => {
+      if (!filename) return;
+      if (isSddMarkdownEvent(filename)) {
+        clearTimeout(timerSdd);
+        timerSdd = setTimeout(() => runSyncQueued({ rebuildGraphify: false }), 400);
+        return;
+      }
       if (isIgnoredPath(filename)) return;
       const shouldRecompile = /(common|shared|core|controller|enum|routes|federation\.config|service|validator)/i.test(filename);
       clearTimeout(timerCode);
@@ -152,6 +167,12 @@ export function startDaemon() {
       timerSdd = setTimeout(() => runSyncQueued({ rebuildGraphify: false }), 400);
     }));
   }
+
+  watchers.set('schema-config', fs.watch(HUB_DIR, (_event, filename) => {
+    if (filename !== 'sdd-schema.config.json') return;
+    clearTimeout(timerSdd);
+    timerSdd = setTimeout(() => runSyncQueued({ rebuildGraphify: false }), 400);
+  }));
 
   const memoryDir = path.dirname(EPISODES_FILE);
   if (fs.existsSync(memoryDir)) {

@@ -17,6 +17,8 @@ import {
 import { compileArchitecture, partitionFeature } from './domain-compiler.mjs';
 import { createRepoManager } from './repo-manager.mjs';
 import { resolveAstGrepBin, runAstGrep } from './ast-grep-scan.mjs';
+import { initSchema, formatInitSchemaReport } from './schema-initializer.mjs';
+import { discoverSddDocuments, loadSchemaConfig } from './schema-adapter.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const cmd = process.argv[2] || 'status';
@@ -471,6 +473,266 @@ function runRepoManagerUnitTests() {
   return results.filter(r => r.status === 'FAIL').length;
 }
 
+function writeTreeFile(root, rel, content) {
+  const full = path.join(root, rel);
+  fs.mkdirSync(path.dirname(full), { recursive: true });
+  fs.writeFileSync(full, content);
+}
+
+function runSchemaAdapterMultiDialectTests() {
+  const results = [];
+  const check = (name, fn) => {
+    try { fn(); results.push({ status: 'PASS', name }); }
+    catch (err) { results.push({ status: 'FAIL', name, error: err.message }); }
+  };
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'sdd-brain-dialect-'));
+  try {
+    const hub = path.join(tmpRoot, 'corp-ai-brain');
+    const mem = path.join(hub, '.kiro/memory');
+    fs.mkdirSync(mem, { recursive: true });
+
+    const fx = path.join(tmpRoot, 'fx-service');
+    const payroll = path.join(tmpRoot, 'payroll-service');
+    const mfe = path.join(tmpRoot, 'mfe-portal');
+    for (const repo of [fx, payroll, mfe]) fs.mkdirSync(path.join(repo, '.git'), { recursive: true });
+
+    writeTreeFile(fx, 'src/main/java/FxQuoteService.java', 'public class FxQuoteService {\n  public void lock() {}\n}\n');
+    writeTreeFile(payroll, 'src/main/java/PayrollValidator.java', 'public class PayrollValidator {}\n');
+    writeTreeFile(mfe, 'src/fx-quote.component.ts', 'export class FxQuoteComponent {}\n');
+    writeTreeFile(mfe, 'src/auth-guard.ts', 'export class AuthGuard {}\n');
+
+    writeTreeFile(hub, 'sdd/requirements/PHASE-01/brd.md', '# BRD\n- **BR-01**: Lock FX quote for 60s with Maker-Checker and CIF isolation.\n');
+    writeTreeFile(hub, 'sdd/requirements/PHASE-01/fsd.md', '# FSD\n- **FR-01** (ref: BR-01): Expire locked quote after 60s.\n');
+    writeTreeFile(hub, 'sdd/design/PHASE-01/lld.md', '# LLD\n- **LLD-01** (ref: FR-01): Guard TTL in service. BigDecimal organizationId Maker-Checker idempotencyKey Asia/Ho_Chi_Minh [VERIFIED: FxQuoteService.java:1]\n');
+    writeTreeFile(hub, 'sdd/development/PHASE-01/tasks.md', '- [x] **TASK-01** (ref: LLD-01): Implement TTL [VERIFIED: FxQuoteService.java:1]\n');
+
+    writeTreeFile(fx, '.kiro/specs/quote-lock/requirements.md', `# Quote Lock\n\n### Requirement 1: Quote TTL\n\n1. WHEN a CIB user locks a quote, THE SYSTEM SHALL expire it in 60s.\n`);
+    writeTreeFile(fx, '.kiro/specs/quote-lock/design.md', `# Design\n\n## Quote Validation\nValidate TTL in \`FxQuoteService.java\` using BigDecimal, organizationId, Maker-Checker, idempotencyKey, Asia/Ho_Chi_Minh.\n\n_Requirements: 1.1_\n`);
+    writeTreeFile(fx, '.kiro/specs/quote-lock/tasks.md', `# Tasks\n\n- [x] 1. Implement TTL guard in \`FxQuoteService.java\`\n\n_Requirements: 1.1_\n`);
+
+    writeTreeFile(payroll, 'openspec/changes/batch-masking/proposal.md', '# Proposal\n\n- Mask payroll salary for non-HR users.\n- Keep CIF isolation.\n');
+    writeTreeFile(payroll, 'openspec/changes/batch-masking/specs/salary-mask/spec.md', '# Salary Mask\n\n### Requirement: Mask Salary\nThe system SHALL mask salary.\n\n#### Scenario: Non-HR user views payroll\nGiven a non-HR user When payroll is opened Then salary is masked.\n');
+    writeTreeFile(payroll, 'openspec/changes/batch-masking/design.md', '# Design\n\n## Masking Flow\nUse \`PayrollValidator.java\` for Mask Salary. BigDecimal organizationId Maker-Checker idempotencyKey Asia/Ho_Chi_Minh payroll.\n');
+    writeTreeFile(payroll, 'openspec/changes/batch-masking/tasks.md', '# Tasks\n\n- [ ] 1. Implement Mask Salary in \`PayrollValidator.java\`\n');
+
+    writeTreeFile(mfe, 'docs/CORP-456/brd.md', '# BRD CORP-456\n- **BR-01**: Portal shows locked FX quote.\n');
+    writeTreeFile(mfe, 'docs/CORP-456/fsd.md', '# FSD CORP-456\n- **FR-01** (ref: BR-01): Render quote card.\n- **US-01** (ref: BR-01): As a CIB user I lock a quote.\n- **AC-01** (ref: FR-01): Quote card shows TTL.\n');
+    writeTreeFile(mfe, 'docs/CORP-456/lld.md', '# LLD CORP-456\n- **LLD-01** (ref: FR-01, AC-01): Bind [FxQuoteComponent](../../src/fx-quote.component.ts). BigDecimal organizationId Maker-Checker idempotencyKey Asia/Ho_Chi_Minh.\n');
+    writeTreeFile(mfe, 'docs/CORP-456/tasks.md', '- [ ] **TASK-01** (ref: LLD-01): Wire quote card.\n');
+
+    writeTreeFile(mfe, 'docs/BROKEN-DRIFT/brd.md', '# BRD\n- **BR-01**: Detect missing helper.\n');
+    writeTreeFile(mfe, 'docs/BROKEN-DRIFT/fsd.md', '# FSD\n- **FR-01** (ref: BR-01): Call helper.\n');
+    writeTreeFile(mfe, 'docs/BROKEN-DRIFT/lld.md', '# LLD\n- **LLD-01** (ref: FR-01): Use \`DeletedLegacyHelper.java\`.\n');
+    writeTreeFile(mfe, 'docs/BROKEN-DRIFT/tasks.md', '- [ ] **TASK-01** (ref: LLD-01): Implement helper.\n');
+
+    writeTreeFile(hub, 'sdd-schema.config.json', JSON.stringify({
+      schemaVersion: '1.0',
+      mode: 'auto',
+      sources: [
+        { id: 'hub-phase-sdd', root: './sdd', preset: 'phase-folders' },
+        { id: 'repo-kiro-specs', root: '../**/.kiro/specs', preset: 'kiro-ears' },
+        { id: 'repo-openspec', root: '../**/openspec/changes', preset: 'openspec' },
+        { id: 'repo-docs-mfe', root: '../mfe-portal/docs', preset: 'jira-hybrid' }
+      ],
+      customOverrides: {
+        idPatterns: { BRD: ['\\bCORP-\\d+\\b'], FSD: [], LLD: [], DEV: [], TEST: [] },
+        referencePatterns: ['\\bCORP-\\d+\\b'],
+        implicitCodeAnchors: { enabled: true, extractBacktickFiles: true, extractMarkdownFileLinks: true, extractBacktickOperations: true },
+        invariantPack: 'corporate-banking'
+      },
+      gatePolicy: {
+        enforcement: 'gradual',
+        severityOverrides: { SCOPE_CREEP: 'WARN', UNANCHORED_LLD: 'WARN', UNMAPPED_LLD: 'INFO' },
+        allowImplicitTaskToRequirement: true
+      }
+    }, null, 2));
+
+    const engine = createEngine({
+      hubDir: hub, workspaceRoot: tmpRoot, sddDir: path.join(hub, 'sdd'), memoryDir: mem,
+      stateFile: path.join(mem, 'sdd-state.json'), skipAutoGraphify: true
+    });
+
+    const discovered = discoverSddDocuments({
+      hubDir: hub, workspaceRoot: tmpRoot, config: loadSchemaConfig(hub)
+    });
+
+    check('SA.01: discovers all 4 dialects with exact preset labels', () => {
+      const presets = new Set(discovered.map(d => d.preset));
+      assert.ok(presets.has('phase-folders'), `missing phase-folders in ${[...presets]}`);
+      assert.ok(presets.has('kiro-ears'), `missing kiro-ears in ${[...presets]}`);
+      assert.ok(presets.has('openspec'), `missing openspec in ${[...presets]}`);
+      assert.ok(presets.has('jira-hybrid'), `missing jira-hybrid in ${[...presets]}`);
+    });
+
+    const state = engine.syncAll({ rebuildGraphify: false, autoInitCodegraph: false });
+
+    check('SA.02: phase-folders PHASE-01 parsed', () => {
+      assert.ok(state.features['PHASE-01'], 'PHASE-01 missing');
+      assert.equal(state.features['PHASE-01'].preset, 'phase-folders');
+    });
+
+    check('SA.03: kiro-ears maps REQ-1/REQ-1.1, implicit anchor, 0 CODE_DRIFT, 0 SCOPE_CREEP', () => {
+      const feat = state.features['quote-lock'];
+      assert.ok(feat, `quote-lock missing: ${Object.keys(state.features)}`);
+      assert.equal(feat.preset, 'kiro-ears');
+      const ids = Object.values(state.docsByRel).flatMap(d => (d.definedItems || []).map(i => i.id));
+      assert.ok(ids.includes('REQ-1'), `REQ-1 missing in ${ids}`);
+      assert.ok(ids.includes('REQ-1.1'), `REQ-1.1 missing in ${ids}`);
+      const design = Object.values(state.docsByRel).find(d => (d.rel || '').includes('quote-lock') && (d.rel || '').endsWith('design.md'));
+      assert.ok(design, 'kiro design.md missing from state');
+      assert.ok((design.definedItems || []).some(i => (i.refs || []).includes('REQ-1.1')), 'design.md missing REQ-1.1 ref');
+      const tasks = Object.values(state.docsByRel).find(d => (d.rel || '').includes('quote-lock') && (d.rel || '').endsWith('tasks.md'));
+      assert.ok((tasks.definedItems || []).some(i => (i.refs || []).includes('REQ-1.1')), 'tasks.md missing REQ-1.1 ref');
+      assert.ok((design.verifiedFiles || []).some(v => v.file === 'FxQuoteService.java'), 'implicit FxQuoteService.java not extracted');
+      assert.equal(feat.gaps.filter(g => g.type === 'CODE_DRIFT').length, 0, JSON.stringify(feat.gaps.filter(g => g.type === 'CODE_DRIFT')));
+      assert.equal(feat.gaps.filter(g => g.type === 'SCOPE_CREEP').length, 0, JSON.stringify(feat.gaps.filter(g => g.type === 'SCOPE_CREEP')));
+    });
+
+    check('SA.04: openspec populates BRD/FSD/LLD/DEV without rewriting syntax', () => {
+      const feat = state.features['batch-masking'];
+      assert.ok(feat, `batch-masking missing: ${Object.keys(state.features)}`);
+      assert.equal(feat.preset, 'openspec');
+      assert.ok(feat.counts.brd > 0 && feat.counts.fsd > 0 && feat.counts.lld > 0 && feat.counts.dev > 0, JSON.stringify(feat.counts));
+      const spec = fs.readFileSync(path.join(payroll, 'openspec/changes/batch-masking/specs/salary-mask/spec.md'), 'utf8');
+      assert.ok(spec.includes('### Requirement: Mask Salary'));
+      assert.ok(spec.includes('#### Scenario: Non-HR user views payroll'));
+    });
+
+    check('SA.05: jira-hybrid verifies markdown link; BROKEN-DRIFT still catches CODE_DRIFT', () => {
+      const feat = state.features['CORP-456'];
+      assert.ok(feat, `CORP-456 missing: ${Object.keys(state.features)}`);
+      assert.equal(feat.preset, 'jira-hybrid');
+      const lld = Object.values(state.docsByRel).find(d => (d.rel || '').includes('CORP-456') && (d.rel || '').endsWith('lld.md'));
+      assert.ok((lld.verifiedFiles || []).some(v => v.file === 'fx-quote.component.ts'), 'markdown link anchor missing');
+      assert.equal(feat.gaps.filter(g => g.type === 'CODE_DRIFT').length, 0, JSON.stringify(feat.codeDrift));
+      const broken = state.features['BROKEN-DRIFT'];
+      assert.ok(broken, 'BROKEN-DRIFT missing');
+      assert.ok(broken.gaps.some(g => g.type === 'CODE_DRIFT' && (g.id.includes('DeletedLegacyHelper.java') || g.detail.includes('DeletedLegacyHelper.java'))), JSON.stringify(broken.gaps));
+    });
+
+    check('SA.06: checkStaleness detects kiro design.md edit in <100ms', () => {
+      const designPath = path.join(fx, '.kiro/specs/quote-lock/design.md');
+      const tWait = Date.now();
+      while (Date.now() - tWait < 12) {}
+      fs.appendFileSync(designPath, '\n<!-- stale probe -->\n');
+      const t0 = Date.now();
+      const probe = engine.checkStaleness();
+      const elapsed = Date.now() - t0;
+      assert.equal(probe.stale, true);
+      assert.ok(probe.reasons.some(r => r.includes('design.md')), JSON.stringify(probe.reasons));
+      assert.ok(elapsed < 100, `staleness took ${elapsed}ms`);
+    });
+
+    check('SA.07: invariantPack none suppresses MISSING_BANKING_INVARIANT', () => {
+      const noneHub = path.join(tmpRoot, 'none-hub');
+      fs.mkdirSync(path.join(noneHub, '.kiro/memory'), { recursive: true });
+      fs.cpSync(path.join(hub, 'sdd'), path.join(noneHub, 'sdd'), { recursive: true });
+      const cfg = loadSchemaConfig(hub);
+      cfg.customOverrides.invariantPack = 'none';
+      cfg.sources = [{ id: 'hub-phase-sdd', root: './sdd', preset: 'phase-folders' }];
+      fs.writeFileSync(path.join(noneHub, 'sdd-schema.config.json'), JSON.stringify(cfg, null, 2));
+      writeTreeFile(noneHub, 'sdd/design/PHASE-01/lld.md', '# LLD\n- **LLD-01** (ref: FR-01): Guard TTL only. [VERIFIED: FxQuoteService.java:1]\n');
+      const noneEngine = createEngine({
+        hubDir: noneHub, workspaceRoot: tmpRoot, sddDir: path.join(noneHub, 'sdd'),
+        memoryDir: path.join(noneHub, '.kiro/memory'), skipAutoGraphify: true
+      });
+      const noneState = noneEngine.syncAll({ rebuildGraphify: false });
+      const gaps = noneState.features['PHASE-01']?.gaps || [];
+      assert.equal(gaps.filter(g => g.type === 'MISSING_BANKING_INVARIANT').length, 0, JSON.stringify(gaps));
+    });
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+
+  console.log('\n=== SUITE A: MULTI-DIALECT SCHEMA ADAPTER ===');
+  for (const r of results) console.log(`[${r.status}] ${r.name}${r.error ? ` -> ${r.error}` : ''}`);
+  return results.filter(r => r.status === 'FAIL').length;
+}
+
+function runInitSchemaUnitTests() {
+  const results = [];
+  const check = (name, fn) => {
+    try { fn(); results.push({ status: 'PASS', name }); }
+    catch (err) { results.push({ status: 'FAIL', name, error: err.message }); }
+  };
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'sdd-brain-init-'));
+  try {
+    const hub = path.join(tmpRoot, 'corp-ai-brain');
+    fs.mkdirSync(path.join(hub, 'sdd'), { recursive: true });
+    fs.mkdirSync(path.join(hub, '.kiro/memory'), { recursive: true });
+    const fx = path.join(tmpRoot, 'fx-service');
+    const payroll = path.join(tmpRoot, 'payroll-service');
+    const mfe = path.join(tmpRoot, 'mfe-portal');
+    for (const repo of [fx, payroll, mfe]) fs.mkdirSync(path.join(repo, '.git'), { recursive: true });
+
+    writeTreeFile(fx, 'src/FxQuoteService.java', 'public class FxQuoteService {}\n');
+    writeTreeFile(fx, '.kiro/specs/quote-lock/requirements.md', '### Requirement 1: Quote TTL\n1. WHEN a user locks, THE SYSTEM SHALL expire in 60s.\n');
+    writeTreeFile(fx, '.kiro/specs/quote-lock/design.md', '## Quote Validation\nUse `FxQuoteService.java`.\n_Requirements: 1.1_\n');
+    writeTreeFile(fx, '.kiro/specs/quote-lock/tasks.md', '- [ ] 1. Implement TTL\n_Requirements: 1.1_\n');
+    writeTreeFile(payroll, 'openspec/changes/batch-masking/proposal.md', '- Mask salary for payroll CIF tenants.\n');
+    writeTreeFile(payroll, 'openspec/changes/batch-masking/specs/salary-mask/spec.md', '### Requirement: Mask Salary\n#### Scenario: Non-HR user views payroll\n');
+    writeTreeFile(payroll, 'openspec/changes/batch-masking/design.md', '## Mask\n`PayrollValidator.java`\n');
+    writeTreeFile(payroll, 'openspec/changes/batch-masking/tasks.md', '- [ ] 1. Mask salary\n');
+    writeTreeFile(payroll, 'src/PayrollValidator.java', 'public class PayrollValidator {}\n');
+    writeTreeFile(mfe, 'docs/CORP-456/brd.md', '# BRD\nTicket CORP-456 and CORP-457. Encoding UTF-8. Currency ISO-4217.\n- **BR-01**: Portal quote.\n');
+    writeTreeFile(mfe, 'docs/CORP-456/fsd.md', '# FSD\n- **FR-01** (ref: BR-01): Show quote.\n');
+    writeTreeFile(mfe, 'docs/CORP-456/lld.md', '# LLD\n- **LLD-01** (ref: FR-01): Use `fx-quote.component.ts`.\n');
+    writeTreeFile(mfe, 'docs/README.md', '# Developer README\nThis is not an SDD spec.\n');
+    writeTreeFile(mfe, 'src/fx-quote.component.ts', 'export class FxQuoteComponent {}\n');
+    writeTreeFile(hub, 'sdd/requirements/PHASE-01/brd.md', '- **BR-01**: Hub phase folder sample.\n');
+
+    const cfgPath = path.join(hub, 'sdd-schema.config.json');
+
+    check('SB.01: dry-run detects sources, mines CORP, excludes UTF/ISO, ignores README, gradual + implicit anchors', () => {
+      const report = initSchema({ hubDir: hub, workspaceRoot: tmpRoot, dryRun: true });
+      assert.equal(report.written, false);
+      assert.equal(fs.existsSync(cfgPath), false);
+      const presets = report.detectedSources.map(s => s.preset);
+      assert.ok(presets.includes('kiro-ears'), JSON.stringify(report.detectedSources));
+      assert.ok(presets.includes('openspec'), JSON.stringify(report.detectedSources));
+      assert.ok(presets.includes('jira-hybrid') || report.detectedSources.some(s => s.root.includes('docs')), JSON.stringify(report.detectedSources));
+      assert.ok(report.customTicketPrefixes.includes('CORP'), JSON.stringify(report.customTicketPrefixes));
+      assert.ok(!report.customTicketPrefixes.includes('UTF'));
+      assert.ok(!report.customTicketPrefixes.includes('ISO'));
+      assert.ok(!report.detectedSources.some(s => (s.root || '').toLowerCase().includes('readme')));
+      assert.equal(report.implicitCodeAnchors.extractBacktickFiles, true);
+      assert.equal(report.enforcement, 'gradual');
+    });
+
+    check('SB.02: force write produces valid config and syncAll succeeds', () => {
+      const report = initSchema({ hubDir: hub, workspaceRoot: tmpRoot, dryRun: false, force: true });
+      assert.equal(report.written, true);
+      assert.ok(fs.existsSync(cfgPath));
+      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+      assert.equal(parsed.schemaVersion, '1.0');
+      const engine = createEngine({
+        hubDir: hub, workspaceRoot: tmpRoot, sddDir: path.join(hub, 'sdd'),
+        memoryDir: path.join(hub, '.kiro/memory'), skipAutoGraphify: true
+      });
+      const state = engine.syncAll({ rebuildGraphify: false });
+      assert.ok(state.features['quote-lock'] || state.features['PHASE-01'] || state.features['CORP-456']);
+      assert.ok(Object.keys(state.features).length >= 3, JSON.stringify(Object.keys(state.features)));
+    });
+
+    check('SB.03: second --force creates .bak.<timestamp> backup', () => {
+      const before = fs.readdirSync(hub).filter(n => n.startsWith('sdd-schema.config.json.bak.'));
+      const report = initSchema({ hubDir: hub, workspaceRoot: tmpRoot, force: true });
+      assert.equal(report.written, true);
+      assert.ok(report.backedUpTo && fs.existsSync(report.backedUpTo), `backup missing: ${report.backedUpTo}`);
+      const after = fs.readdirSync(hub).filter(n => n.startsWith('sdd-schema.config.json.bak.'));
+      assert.ok(after.length >= before.length + 1);
+    });
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+
+  console.log('\n=== SUITE B: init-schema AUTO-DETECTION ===');
+  for (const r of results) console.log(`[${r.status}] ${r.name}${r.error ? ` -> ${r.error}` : ''}`);
+  return results.filter(r => r.status === 'FAIL').length;
+}
+
 function runAstGrepRuleSelfTests() {
   console.log('\n=== SUITE A: ast-grep RULE SELF-TESTS ===');
   const bin = resolveAstGrepBin();
@@ -777,13 +1039,26 @@ if (cmd === 'daemon') {
     console.error(`[remove-repo ERROR] ${err.message}`);
     process.exit(1);
   }
+} else if (cmd === 'init-schema') {
+  const { flags } = parseFlags(process.argv.slice(3));
+  const report = initSchema({
+    hubDir: HUB_DIR,
+    workspaceRoot: WORKSPACE_ROOT,
+    dryRun: Boolean(flags['dry-run']),
+    force: Boolean(flags.force),
+    strict: Boolean(flags.strict)
+  });
+  if (flags.json) console.log(JSON.stringify(report, null, 2));
+  else process.stdout.write(formatInitSchemaReport(report));
 } else if (cmd === 'test') {
   const astGrepFails = runAstGrepRuleSelfTests();
   const unitFails = runIsolatedUnitTests();
+  const dialectFails = runSchemaAdapterMultiDialectTests();
+  const initFails = runInitSchemaUnitTests();
   const repoMgrFails = runRepoManagerUnitTests();
   const mcpFails = await runMcpSmokeTest();
   const liveFails = process.argv.includes('--unit-only') ? 0 : runWorkspaceHealthTests();
-  const totalFails = astGrepFails + unitFails + repoMgrFails + mcpFails + liveFails;
+  const totalFails = astGrepFails + unitFails + dialectFails + initFails + repoMgrFails + mcpFails + liveFails;
   console.log(`\n[SUMMARY] Failed checks: ${totalFails}`);
   process.exit(totalFails > 0 ? 1 : 0);
 } else if (cmd === 'status') {
@@ -797,6 +1072,6 @@ if (cmd === 'daemon') {
     piiAlerts: s.piiAlerts.length
   }, null, 2));
 } else {
-  console.error(`Unknown command: ${cmd}\nUsage: cli.mjs <daemon|mcp|compile|partition <featureId>|sync [--graphify] [--compile]|gate [featureId]|verify-diff [featureId] [--strict] [--allow-no-tests]|add-repo <url|name> [--workspace <domain>] [--branch <branch>] [--name <name>] [--skip-tools]|remove-repo <name> [--workspace <domain>] [--delete] [--force] [--skip-tools]|test [--unit-only]|status>`);
+  console.error(`Unknown command: ${cmd}\nUsage: cli.mjs <daemon|mcp|compile|partition <featureId>|sync [--graphify] [--compile]|init-schema [--dry-run] [--force] [--strict] [--json]|gate [featureId]|verify-diff [featureId] [--strict] [--allow-no-tests]|add-repo <url|name> [--workspace <domain>] [--branch <branch>] [--name <name>] [--skip-tools]|remove-repo <name> [--workspace <domain>] [--delete] [--force] [--skip-tools]|test [--unit-only]|status>`);
   process.exit(1);
 }

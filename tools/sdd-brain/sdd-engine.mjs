@@ -15,6 +15,12 @@ import {
   findingLineRange,
   normalizeAstGrepSeverity
 } from './ast-grep-scan.mjs';
+import {
+  loadSchemaConfig,
+  discoverSddDocuments,
+  adaptDocuments,
+  schemaConfigPath
+} from './schema-adapter.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -284,8 +290,8 @@ function scanPiiTypes(text) {
   return hits;
 }
 
-function parseSddFile(absPath, sddDir) {
-  const raw = fs.readFileSync(absPath, 'utf8');
+function parseSddFile(absPath, sddDir, rawIn) {
+  const raw = rawIn ?? fs.readFileSync(absPath, 'utf8');
   const rel = path.relative(sddDir, absPath);
   const frontmatter = parseFrontmatter(raw);
   const { phase, layer } = detectPhaseAndLayer(rel, frontmatter);
@@ -346,6 +352,30 @@ export function createEngine(overrides = {}) {
   const episodesFile = overrides.episodesFile || path.join(memoryDir, 'episodes.jsonl');
   const graphifyJson = overrides.graphifyJson || path.join(workspaceRoot, 'graphify-out/graph.json');
   const ignoreSet = makeIgnoreSet(hubDir);
+  const schemaConfig = overrides.schemaConfig || loadSchemaConfig(hubDir);
+
+  function listDiscoveredDocs() {
+    return discoverSddDocuments({
+      hubDir,
+      workspaceRoot,
+      repos: discoverReposLocal(),
+      config: schemaConfig,
+      ignoreDirs: ignoreSet
+    });
+  }
+
+  function parsePhaseDoc(docMeta, raw) {
+    return parseSddFile(docMeta.absPath, sddDir, raw);
+  }
+
+  function loadAdaptedDocs() {
+    const metas = listDiscoveredDocs();
+    const docs = adaptDocuments(metas, schemaConfig, parsePhaseDoc);
+    for (const doc of docs) {
+      if (!doc.piiViolations) doc.piiViolations = scanPiiTypes(doc.rawText || '');
+    }
+    return docs;
+  }
 
   function discoverReposLocal() {
     if (!fs.existsSync(workspaceRoot)) return [];
@@ -370,15 +400,19 @@ export function createEngine(overrides = {}) {
     if (state.schemaVersion !== 5) reasons.push('schema:v5');
 
     const seenRels = new Set();
-    for (const f of walk(sddDir, n => n.endsWith('.md'), ignoreSet)) {
-      const rel = path.relative(sddDir, f);
+    for (const meta of listDiscoveredDocs()) {
+      const rel = meta.relPath;
       seenRels.add(rel);
-      if (fs.statSync(f).mtimeMs > lastSync || !state.fileHashes?.[rel]) {
+      if (fs.statSync(meta.absPath).mtimeMs > lastSync || !state.fileHashes?.[rel]) {
         reasons.push(`sdd:${rel}`);
       }
     }
     for (const prevRel of Object.keys(state.fileHashes || {})) {
       if (!seenRels.has(prevRel)) reasons.push(`sdd-deleted:${prevRel}`);
+    }
+    const cfgPath = schemaConfigPath(hubDir);
+    if (fs.existsSync(cfgPath) && fs.statSync(cfgPath).mtimeMs > lastSync) {
+      reasons.push('schema:sdd-schema.config.json');
     }
     const activeRepos = discoverReposLocal();
     const activeSet = new Set(activeRepos);
@@ -488,10 +522,16 @@ export function createEngine(overrides = {}) {
     }
 
     // [GAP 2] UNCOVERED_FR
+    const allowImplicitTaskToRequirement = Boolean(schemaConfig.gatePolicy?.allowImplicitTaskToRequirement);
     let frCovered = 0;
     for (const fr of byLayer.FSD) {
-      const links = (incomingRefs.get(fr.id) || []).filter(e => e.fromLayer === 'LLD');
-      if (links.length > 0) frCovered++;
+      const links = (incomingRefs.get(fr.id) || []).filter(e =>
+        e.fromLayer === 'LLD' || (allowImplicitTaskToRequirement && e.fromLayer === 'DEV')
+      );
+      const childCovered = allowImplicitTaskToRequirement && byLayer.FSD.some(child =>
+        child.id.startsWith(`${fr.id}.`) && (incomingRefs.get(child.id) || []).some(e => e.fromLayer === 'LLD' || e.fromLayer === 'DEV')
+      );
+      if (links.length > 0 || childCovered) frCovered++;
       else gaps.push({ type: 'UNCOVERED_FR', severity: 'BLOCKER', id: fr.id, doc: fr.doc, detail: 'FSD requirement/AC missing in design/ (LLD)' });
     }
 
@@ -513,8 +553,11 @@ export function createEngine(overrides = {}) {
     }
 
     for (const task of byLayer.DEV) {
+      const refsRequirement = (task.refs || []).some(r => /^(REQ|FR|AC|US)-/.test(r));
       if (task.refs.length === 0 && (byLayer.LLD.length > 0 || byLayer.FSD.length > 0)) {
         gaps.push({ type: 'SCOPE_CREEP', severity: 'HIGH', id: task.id, doc: task.doc, detail: 'Orphan DEV task with NO upstream LLD/FR reference' });
+      } else if (!allowImplicitTaskToRequirement && refsRequirement && !(task.refs || []).some(r => /^(LLD|HLD|API|EVT)-/.test(r)) && byLayer.LLD.length > 0) {
+        gaps.push({ type: 'SCOPE_CREEP', severity: 'HIGH', id: task.id, doc: task.doc, detail: 'DEV task references FSD directly without LLD mapping' });
       }
     }
 
@@ -562,9 +605,10 @@ export function createEngine(overrides = {}) {
     }
 
     // [GAP 9] MISSING_BANKING_INVARIANT
+    const invariantPack = schemaConfig.customOverrides?.invariantPack || 'corporate-banking';
     const reqText = docs.filter(d => d.layer === 'BRD' || d.layer === 'FSD').map(d => d.rawText || '').join('\n');
     const lldText = docs.filter(d => d.layer === 'LLD').map(d => d.rawText || '').join('\n');
-    if (lldText.length > 0 && reqText.length > 0) {
+    if (invariantPack === 'corporate-banking' && lldText.length > 0 && reqText.length > 0) {
       for (const inv of BANKING_INVARIANT_CHECKS) {
         if (inv.triggerRx.test(reqText) && !inv.requiredRx.test(lldText)) {
           gaps.push({
@@ -622,6 +666,17 @@ export function createEngine(overrides = {}) {
       });
     }
 
+    const severityOverrides = schemaConfig.gatePolicy?.severityOverrides || {};
+    if (schemaConfig.gatePolicy?.enforcement === 'gradual') {
+      for (const gap of gaps) {
+        if (severityOverrides[gap.type]) gap.severity = severityOverrides[gap.type];
+      }
+    } else if (schemaConfig.gatePolicy?.enforcement !== 'strict') {
+      for (const gap of gaps) {
+        if (severityOverrides[gap.type]) gap.severity = severityOverrides[gap.type];
+      }
+    }
+
     const tasksDone = docs.reduce((s, d) => s + d.tasksDone, 0);
     const tasksTodo = docs.reduce((s, d) => s + d.tasksTodo, 0);
     const blockers = gaps.filter(g => g.severity === 'BLOCKER').length;
@@ -629,7 +684,10 @@ export function createEngine(overrides = {}) {
 
     return {
       id: featId,
+      preset: docs.find(d => d.preset)?.preset || null,
+      sourceId: docs.find(d => d.sourceId)?.sourceId || null,
       files: docs.map(d => d.rel).sort(),
+      absFiles: docs.map(d => d.absPath).filter(Boolean).sort(),
       phasesPresent: [...new Set(docs.map(d => d.phase))],
       counts: { brd: byLayer.BRD.length, fsd: byLayer.FSD.length, lld: byLayer.LLD.length, dev: byLayer.DEV.length, test: byLayer.TEST.length },
       coverage: {
@@ -742,7 +800,6 @@ export function createEngine(overrides = {}) {
       } catch {}
     }
 
-    const sddFiles = walk(sddDir, n => n.endsWith('.md'), ignoreSet);
     const dirtyBasenames = new Set(Object.values(repoStates).flatMap(r => r.dirtyFiles.map(f => path.basename(f))));
     const parsedDocs = [];
     const nextHashes = {};
@@ -753,9 +810,8 @@ export function createEngine(overrides = {}) {
     const detachedNotes = [];
     const citedAbsSet = new Set();
 
-    for (const abs of sddFiles) {
-      const rel = path.relative(sddDir, abs);
-      const doc = parseSddFile(abs, sddDir);
+    for (const doc of loadAdaptedDocs()) {
+      const rel = doc.rel;
       nextHashes[rel] = doc.hash;
       parsedDocs.push(doc);
       if (doc.piiViolations.length) piiAlerts.push({ doc: rel, types: doc.piiViolations });
@@ -844,13 +900,13 @@ function writeReports(s, dashboardFile, traceReportFile) {
     `> Synced: ${s.lastSyncIso} (${s.durationMs}ms) | Gaps: **${s.traceabilityGaps.length}** | Drift: **${s.driftAlerts.length}** | PII: **${s.piiAlerts.length}**`,
     '',
     '## Feature Readiness Matrix',
-    '| Feature | Ready for Code? | BRD->FSD | FSD->LLD | LLD->Dev | Code Verified | Blockers / Highs |',
-    '| :--- | :--- | :--- | :--- | :--- | :--- | :--- |',
+    '| Feature | Preset | Ready for Code? | BRD->FSD | FSD->LLD | LLD->Dev | Code Verified | Blockers / Highs |',
+    '| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |',
     ...(featList.length
       ? featList.map(f =>
-          `| \`${f.id}\` | ${f.readyForCode ? '**PASS**' : '**BLOCKED**'} | ${fmtPct(f.coverage.brdToFsdPct)} | ${fmtPct(f.coverage.fsdToLldPct)} | ${fmtPct(f.coverage.lldToDevPct)} | ${fmtPct(f.coverage.codeVerifiedPct)} | ${f.gapSummary.blockers} / ${f.gapSummary.highs} |`
+          `| \`${f.id}\` | ${f.preset || '—'} | ${f.readyForCode ? '**PASS**' : '**BLOCKED**'} | ${fmtPct(f.coverage.brdToFsdPct)} | ${fmtPct(f.coverage.fsdToLldPct)} | ${fmtPct(f.coverage.lldToDevPct)} | ${fmtPct(f.coverage.codeVerifiedPct)} | ${f.gapSummary.blockers} / ${f.gapSummary.highs} |`
         )
-      : ['| _(No features yet)_ | | | | | | |']),
+      : ['| _(No features yet)_ | | | | | | | |']),
     '',
     '## Repositories (Live Working Tree)',
     '| Repo | Status | Branch | HEAD | Uncommitted Files | CodeGraph |',
@@ -875,7 +931,7 @@ function writeReports(s, dashboardFile, traceReportFile) {
     `> Generated: ${s.lastSyncIso}`,
     ...featList.flatMap(f => [
       '',
-      `## Feature: \`${f.id}\` — ${f.readyForCode ? 'READY FOR CODE' : 'GAPS OPEN'}`,
+      `## Feature: \`${f.id}\` [${f.preset || 'unknown'} / ${f.sourceId || '—'}] — ${f.readyForCode ? 'READY FOR CODE' : 'GAPS OPEN'}`,
       '| BRD | FSD (FR/AC) | Design (LLD/API/EVT) | Development (TASK) | Testing (TC) | Status |',
       '| :--- | :--- | :--- | :--- | :--- | :--- |',
       ...(f.matrixRows.length

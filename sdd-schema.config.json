@@ -1,0 +1,54 @@
+{
+  "schemaVersion": "1.0",
+  "mode": "auto",
+  "sources": [
+    {
+      "id": "hub-phase-sdd",
+      "root": "./sdd",
+      "preset": "phase-folders"
+    },
+    {
+      "id": "repo-kiro-specs",
+      "root": "../**/.kiro/specs",
+      "preset": "kiro-ears"
+    },
+    {
+      "id": "repo-openspec",
+      "root": "../**/openspec/changes",
+      "preset": "openspec"
+    }
+  ],
+  "customOverrides": {
+    "idPatterns": {
+      "BRD": [],
+      "FSD": [],
+      "LLD": [],
+      "DEV": [],
+      "TEST": []
+    },
+    "referencePatterns": [],
+    "implicitCodeAnchors": {
+      "enabled": true,
+      "extractBacktickFiles": true,
+      "extractMarkdownFileLinks": true,
+      "extractBacktickOperations": true
+    },
+    "ambiguityMarkers": [
+      "[AMBIGUOUS]",
+      "TBD",
+      "TBA",
+      "TODO",
+      "???"
+    ],
+    "invariantPack": "corporate-banking"
+  },
+  "gatePolicy": {
+    "enforcement": "gradual",
+    "severityOverrides": {
+      "SCOPE_CREEP": "WARN",
+      "UNANCHORED_LLD": "WARN",
+      "UNMAPPED_LLD": "INFO"
+    },
+    "allowImplicitTaskToRequirement": true
+  }
+}

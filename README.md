@@ -55,7 +55,7 @@ What `install.sh` does:
 1. Verifies Node.js >= 20 and `git`, then installs `ast-grep` in user space (no Rust, no Homebrew, no sudo): reuse an existing binary, else `npm install --prefix ~/.local/lib/ast-grep @ast-grep/cli`, else a GitHub Releases prebuilt zip.
 2. Idempotently configures `~/.gitignore_global` (`core.excludesfile`) and `<workspace>/.graphifyignore`.
 3. Backs up and safely merges `~/.kiro/settings/mcp.json` (preserves other servers, removes conflicting `graphify` MCP, registers `codegraph` + `sdd-brain` with resolved Node `PATH`).
-4. Runs `node tools/sdd-brain/cli.mjs sync --compile`.
+4. Runs `node tools/sdd-brain/cli.mjs sync --compile`, then prints `init-schema --dry-run` so existing `.kiro/specs/`, `openspec/changes/`, or Jira `docs/` layouts are visible immediately.
 5. Registers the background daemon (`~/Library/LaunchAgents/com.vanhieptech.sdd-brain.daemon.plist` on macOS, `~/.config/systemd/user/sdd-brain.service` on Linux).
 6. Runs the full automated test suite (`cli.mjs test`).
 
@@ -123,6 +123,7 @@ node tools/sdd-brain/cli.mjs remove-repo mfe-fx-transfer --delete
 | `node tools/sdd-brain/cli.mjs daemon` | Run the 3-lane real-time FSEvents daemon |
 | `node tools/sdd-brain/cli.mjs mcp` | Start the stdio JSON-RPC 2.0 MCP server (5 tools) |
 | `node tools/sdd-brain/cli.mjs sync [--compile] [--graphify]` | Sync state, optionally recompile blueprints/DNA or rebuild Graphify (`--code-only`) |
+| `node tools/sdd-brain/cli.mjs init-schema [--dry-run] [--force] [--strict] [--json]` | 0-token scan of hub `sdd/` + sibling repos; writes `sdd-schema.config.json` (`--dry-run` preview, `--force` overwrite with `.bak.<timestamp>`, `--strict` enforcement) |
 | `node tools/sdd-brain/cli.mjs compile` | Auto-compile Domain Blueprints, Repo DNA (`.dna.md`), and `shared-primitives.md` (0-token) |
 | `node tools/sdd-brain/cli.mjs partition <featureId>` | Run `<50ms` bilingual Vertical Slice Partitioner on `sdd/requirements/<featureId>/` |
 | `node tools/sdd-brain/cli.mjs gate [featureId]` | Enforce 10-point Pre-Code Readiness Gate |
@@ -160,6 +161,19 @@ node tools/sdd-brain/cli.mjs verify-diff <FEATURE_ID>
 ```
 
 If `ast-grep` is missing, `verify-diff` logs one `[INFO]` line and keeps the existing regex checks.
+
+## Multi-Dialect SDD Presets
+
+`sdd-schema.config.json` lets `sdd-brain` read existing specs without rewriting Markdown:
+
+| Preset | Typical layout | Canonical layers |
+| :--- | :--- | :--- |
+| `phase-folders` | hub `sdd/{requirements,design,development,testing}/` | BRD / FSD / LLD / DEV / TEST |
+| `kiro-ears` | `<repo>/.kiro/specs/<feature>/{requirements,design,tasks}.md` | FSD (`REQ-N` / EARS `REQ-N.M`) / LLD / DEV |
+| `openspec` | `<repo>/openspec/changes/<change-id>/` | `proposal.md` BRD, `specs/*/spec.md` FSD, design LLD, tasks DEV |
+| `jira-hybrid` | `<repo>/docs/<TICKET-ID>/` | Ticket folders using `BR-`/`FR-`/`US-`/`AC-` plus custom keys (`CORP-456`) |
+
+On a new machine: `node tools/sdd-brain/cli.mjs init-schema --dry-run` then `--force`, then `sync`.
 
 ## 10-Point Gap Engine
 

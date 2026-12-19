@@ -109,7 +109,10 @@ function handleToolCall(name, args = {}) {
       if (q) {
         for (const f of matchedFeatures) {
           for (const rel of f.files) {
-            payload.rawMarkdown[rel] = fs.readFileSync(path.join(SDD_DIR, rel), 'utf8');
+            const fromState = state.docsByRel?.[rel];
+            const abs = fromState?.absPath
+              || (fs.existsSync(path.join(SDD_DIR, rel)) ? path.join(SDD_DIR, rel) : null);
+            if (abs && fs.existsSync(abs)) payload.rawMarkdown[rel] = fs.readFileSync(abs, 'utf8');
           }
         }
         for (const [, d] of matchedDomains) {

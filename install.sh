@@ -431,6 +431,14 @@ mkdir -p "${SCRIPT_DIR}/.kiro/memory"
 chmod +x "${CLI_JS}"
 SDD_WORKSPACE_ROOT="${WORKSPACE_DIR}" "${NODE_BIN}" "${CLI_JS}" sync --compile
 
+if [[ ! -f "${SCRIPT_DIR}/sdd-schema.config.json" ]]; then
+  echo "[ai-sdlc] No sdd-schema.config.json yet. Detected SDD architectures (dry-run):"
+  SDD_WORKSPACE_ROOT="${WORKSPACE_DIR}" "${NODE_BIN}" "${CLI_JS}" init-schema --dry-run || true
+  echo "[ai-sdlc] Tip: node tools/sdd-brain/cli.mjs init-schema --force"
+else
+  echo "[ai-sdlc] Existing sdd-schema.config.json preserved. Preview detection with: node tools/sdd-brain/cli.mjs init-schema --dry-run"
+fi
+
 # 5. Background Daemon (macOS launchd / Linux systemd --user)
 if [[ "${NO_DAEMON}" == "false" ]]; then
   LOG_OUT="${SCRIPT_DIR}/.kiro/memory/daemon.out.log"
@@ -508,3 +516,4 @@ verify_ast_grep
 SDD_WORKSPACE_ROOT="${WORKSPACE_DIR}" "${NODE_BIN}" "${CLI_JS}" test
 echo ""
 echo "[ai-sdlc] Installation complete! Restart Kiro IDE to load codegraph + sdd-brain MCP."
+echo "[ai-sdlc] Next: node tools/sdd-brain/cli.mjs init-schema --dry-run && node tools/sdd-brain/cli.mjs sync"
