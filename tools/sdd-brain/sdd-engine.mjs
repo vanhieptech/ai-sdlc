@@ -25,7 +25,7 @@ export const GRAPHIFY_JSON = path.join(WORKSPACE_ROOT, 'graphify-out/graph.json'
 
 export const IGNORE_DIRS = new Set([
   'node_modules', '.git', 'target', 'build', 'dist', '.angular',
-  '.codegraph', 'graphify-out', 'coverage', '_generated', '_archived',
+  '.codegraph', 'graphify-out', 'coverage', '_generated', '_archived', '.detached',
   path.basename(HUB_DIR)
 ]);
 

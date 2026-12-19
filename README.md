@@ -87,6 +87,22 @@ Restart Kiro IDE after installation to load both MCP servers.
    ```
 7. **Weekly memory sleep cycle:** Run `@consolidate-memory.md` to promote validated lessons from `.kiro/memory/episodes.jsonl` into `.kiro/steering/`.
 
+### Managing Multi-Repo Lifecycle
+
+```bash
+# Add a new repo and attach it to a domain workspace
+node tools/sdd-brain/cli.mjs add-repo git@github.com:org/mfe-fx-transfer.git --workspace fx-domain
+
+# Temporarily detach a repo into ../.detached/ (0s warm-restore later, blocks dirty working trees)
+node tools/sdd-brain/cli.mjs remove-repo mfe-fx-transfer
+
+# Warm-restore a previously detached repo by name
+node tools/sdd-brain/cli.mjs add-repo mfe-fx-transfer --workspace fx-domain
+
+# Permanently delete a repo from disk (add --force to override uncommitted-change guard)
+node tools/sdd-brain/cli.mjs remove-repo mfe-fx-transfer --delete
+```
+
 ## CLI Reference
 
 | Command | Description |
@@ -96,7 +112,9 @@ Restart Kiro IDE after installation to load both MCP servers.
 | `node tools/sdd-brain/cli.mjs sync [--compile] [--graphify]` | Sync state, optionally recompile blueprints/DNA or rebuild Graphify (`--code-only`) |
 | `node tools/sdd-brain/cli.mjs gate [featureId]` | Enforce 10-point Pre-Code Readiness Gate |
 | `node tools/sdd-brain/cli.mjs verify-diff [featureId]` | Check Write-Scope (`REUSE_ONLY`), banking invariants, duplicate primitives, missing tests, and code drift |
-| `node tools/sdd-brain/cli.mjs test [--unit-only]` | Run isolated unit tests, MCP JSON-RPC smoke test, and live workspace health checks |
+| `node tools/sdd-brain/cli.mjs add-repo <url\|name> [--workspace <domain>] [--branch <branch>] [--name <name>] [--skip-tools]` | Clone new repo or warm-restore from `.detached/`, init CodeGraph (`-i`), compile Blueprint/DNA, and update `workspaces/<domain>.code-workspace` |
+| `node tools/sdd-brain/cli.mjs remove-repo <name> [--workspace <domain>] [--delete] [--force] [--skip-tools]` | Guard uncommitted changes, archive Blueprint/DNA, clean `.code-workspace`, detach to `.detached/` (or delete with `--delete`), and rebuild index |
+| `node tools/sdd-brain/cli.mjs test [--unit-only]` | Run isolated unit tests (incl. repo-manager lifecycle), MCP JSON-RPC smoke test, and live workspace health checks |
 | `node tools/sdd-brain/cli.mjs status` | Print compact JSON status overview |
 
 ## Exposed MCP Tools (`sdd-brain`)

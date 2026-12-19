@@ -175,6 +175,7 @@ const required = [
   '.codegraph/',
   'graphify-out/',
   '.graphifyignore',
+  '.detached/',
   '.kiro/',
   '*.code-workspace'
 ];
@@ -201,6 +202,7 @@ dist/
 .git/
 .codegraph/
 graphify-out/
+.detached/
 **/*.min.js
 **/*.map
 **/package-lock.json

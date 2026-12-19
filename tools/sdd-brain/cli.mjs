@@ -2,7 +2,7 @@
 // tools/sdd-brain/cli.mjs
 // Unified CLI: daemon | mcp | sync | gate | verify-diff | test | status
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -15,9 +15,27 @@ import {
   createEngine, discoverRepos, checkStaleness, syncAll, parseFrontmatter, verifyDiff, sh
 } from './sdd-engine.mjs';
 import { compileArchitecture, partitionFeature } from './domain-compiler.mjs';
+import { createRepoManager } from './repo-manager.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const cmd = process.argv[2] || 'status';
+
+function parseFlags(argv) {
+  const positional = [];
+  const flags = {};
+  for (let i = 0; i < argv.length; i++) {
+    const token = argv[i];
+    if (token.startsWith('--')) {
+      const key = token.slice(2);
+      const next = argv[i + 1];
+      if (!next || next.startsWith('--')) flags[key] = true;
+      else { flags[key] = next; i++; }
+    } else {
+      positional.push(token);
+    }
+  }
+  return { positional, flags };
+}
 
 // ===========================================================================
 // SUITES 1-4: ISOLATED os.tmpdir() UNIT TESTS
@@ -296,6 +314,80 @@ function runIsolatedUnitTests() {
 }
 
 // ===========================================================================
+// REPO MANAGER LIFECYCLE UNIT TESTS (Isolated os.tmpdir())
+// ===========================================================================
+function runRepoManagerUnitTests() {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'sdd-repo-mgr-'));
+  const results = [];
+  const check = (name, fn) => {
+    try { fn(); results.push({ status: 'PASS', name }); }
+    catch (err) { results.push({ status: 'FAIL', name, error: err.message }); }
+  };
+
+  try {
+    const bareOrigin = path.join(tmpRoot, 'remote-origin/merchant-service.git');
+    const seedDir = path.join(tmpRoot, 'seed-merchant');
+    const wsRoot = path.join(tmpRoot, 'workspace');
+    const hubDir = path.join(wsRoot, 'ai-sdlc');
+    const sddDir = path.join(hubDir, 'sdd');
+
+    fs.mkdirSync(bareOrigin, { recursive: true });
+    fs.mkdirSync(path.join(seedDir, 'src/main/java'), { recursive: true });
+    fs.mkdirSync(sddDir, { recursive: true });
+    execFileSync('git', ['init', '--bare'], { cwd: bareOrigin, stdio: 'ignore' });
+    execFileSync('git', ['init'], { cwd: seedDir, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.email', 'test@local'], { cwd: seedDir, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: seedDir, stdio: 'ignore' });
+    fs.writeFileSync(
+      path.join(seedDir, 'src/main/java/MerchantController.java'),
+      '@RestController\n@RequestMapping("/api/v1/merchants")\npublic class MerchantController {}\n'
+    );
+    execFileSync('git', ['add', '.'], { cwd: seedDir, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: seedDir, stdio: 'ignore' });
+    execFileSync('git', ['remote', 'add', 'origin', bareOrigin], { cwd: seedDir, stdio: 'ignore' });
+    execFileSync('git', ['push', 'origin', 'HEAD:main'], { cwd: seedDir, stdio: 'ignore' });
+
+    const mgr = createRepoManager({ hubDir, workspaceRoot: wsRoot, sddDir, skipExternalTools: true, quiet: true });
+
+    check('RepoMgr 01: add-repo clones, compiles blueprint & updates .code-workspace', () => {
+      const res = mgr.addRepo({ source: bareOrigin, workspace: 'merchant-domain', skipExternalTools: true });
+      assert.equal(res.repoName, 'merchant-service');
+      assert.ok(fs.existsSync(path.join(sddDir, 'domains/_generated/merchant-service.blueprint.md')));
+      const wsJson = JSON.parse(fs.readFileSync(path.join(hubDir, 'workspaces/merchant-domain.code-workspace'), 'utf8'));
+      assert.ok(wsJson.folders.some(f => f.path === '../../merchant-service'));
+    });
+
+    check('RepoMgr 02: remove-repo blocks when repo has uncommitted changes', () => {
+      fs.writeFileSync(path.join(wsRoot, 'merchant-service/UNCOMMITTED.txt'), 'wip');
+      assert.throws(() => mgr.removeRepo({ repoName: 'merchant-service', skipExternalTools: true }), /uncommitted changes/);
+      fs.unlinkSync(path.join(wsRoot, 'merchant-service/UNCOMMITTED.txt'));
+    });
+
+    check('RepoMgr 03: remove-repo detaches, archives blueprint & cleans .code-workspace', () => {
+      mgr.removeRepo({ repoName: 'merchant-service', skipExternalTools: true });
+      assert.ok(!fs.existsSync(path.join(wsRoot, 'merchant-service')));
+      assert.ok(fs.existsSync(path.join(wsRoot, '.detached/merchant-service')));
+      assert.ok(fs.existsSync(path.join(sddDir, 'domains/_archived/merchant-service.blueprint.md')));
+      const wsJson = JSON.parse(fs.readFileSync(path.join(hubDir, 'workspaces/merchant-domain.code-workspace'), 'utf8'));
+      assert.ok(!wsJson.folders.some(f => f.path === '../../merchant-service'));
+    });
+
+    check('RepoMgr 04: add-repo warm-restores detached repo & blueprint instantaneously', () => {
+      const res = mgr.addRepo({ source: 'merchant-service', workspace: 'merchant-domain', skipExternalTools: true });
+      assert.ok(res.steps.some(s => s.includes('Warm-restored')));
+      assert.ok(fs.existsSync(path.join(wsRoot, 'merchant-service/.git')));
+      assert.ok(fs.existsSync(path.join(sddDir, 'domains/_generated/merchant-service.blueprint.md')));
+    });
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+
+  console.log('\n=== REPO MANAGER LIFECYCLE UNIT TESTS ===');
+  for (const r of results) console.log(`[${r.status}] ${r.name}${r.error ? ` -> ${r.error}` : ''}`);
+  return results.filter(r => r.status === 'FAIL').length;
+}
+
+// ===========================================================================
 // SUITE 5: MCP JSON-RPC PROTOCOL SMOKE TEST
 // ===========================================================================
 async function runMcpSmokeTest() {
@@ -505,11 +597,47 @@ if (cmd === 'daemon') {
   }
   console.log(`[BLOCKED] ${res.fails.length} violation(s) found. Fix before committing/PR.`);
   process.exit(1);
+} else if (cmd === 'add-repo') {
+  const { positional, flags } = parseFlags(process.argv.slice(3));
+  const mgr = createRepoManager();
+  try {
+    const res = mgr.addRepo({
+      source: positional[0],
+      name: flags.name,
+      branch: flags.branch,
+      workspace: flags.workspace,
+      skipExternalTools: Boolean(flags['skip-tools'])
+    });
+    console.log(`\n=== ADD-REPO SUCCESS: ${res.repoName} ===`);
+    res.steps.forEach(s => console.log(`  [OK] ${s}`));
+    if (!res.gitClean) console.warn('  [WARN] Working tree is not clean — check ~/.gitignore_global.');
+  } catch (err) {
+    console.error(`[add-repo ERROR] ${err.message}`);
+    process.exit(1);
+  }
+} else if (cmd === 'remove-repo') {
+  const { positional, flags } = parseFlags(process.argv.slice(3));
+  const mgr = createRepoManager();
+  try {
+    const res = mgr.removeRepo({
+      repoName: positional[0],
+      workspace: flags.workspace,
+      purge: Boolean(flags.delete || flags.purge),
+      force: Boolean(flags.force),
+      skipExternalTools: Boolean(flags['skip-tools'])
+    });
+    console.log(`\n=== REMOVE-REPO SUCCESS: ${res.repoName} ===`);
+    res.steps.forEach(s => console.log(`  [OK] ${s}`));
+  } catch (err) {
+    console.error(`[remove-repo ERROR] ${err.message}`);
+    process.exit(1);
+  }
 } else if (cmd === 'test') {
   const unitFails = runIsolatedUnitTests();
+  const repoMgrFails = runRepoManagerUnitTests();
   const mcpFails = await runMcpSmokeTest();
   const liveFails = process.argv.includes('--unit-only') ? 0 : runWorkspaceHealthTests();
-  const totalFails = unitFails + mcpFails + liveFails;
+  const totalFails = unitFails + repoMgrFails + mcpFails + liveFails;
   console.log(`\n[SUMMARY] Failed checks: ${totalFails}`);
   process.exit(totalFails > 0 ? 1 : 0);
 } else if (cmd === 'status') {
@@ -523,6 +651,6 @@ if (cmd === 'daemon') {
     piiAlerts: s.piiAlerts.length
   }, null, 2));
 } else {
-  console.error(`Unknown command: ${cmd}\nUsage: cli.mjs <daemon|mcp|sync [--graphify] [--compile]|gate [featureId]|verify-diff [featureId]|test [--unit-only]|status>`);
+  console.error(`Unknown command: ${cmd}\nUsage: cli.mjs <daemon|mcp|sync [--graphify] [--compile]|gate [featureId]|verify-diff [featureId]|add-repo <url|name> [--workspace <domain>] [--branch <branch>] [--name <name>] [--skip-tools]|remove-repo <name> [--workspace <domain>] [--delete] [--force] [--skip-tools]|test [--unit-only]|status>`);
   process.exit(1);
 }
