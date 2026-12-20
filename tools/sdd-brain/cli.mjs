@@ -19,6 +19,9 @@ import { createRepoManager } from './repo-manager.mjs';
 import { resolveAstGrepBin, runAstGrep } from './ast-grep-scan.mjs';
 import { initSchema, formatInitSchemaReport } from './schema-initializer.mjs';
 import { discoverSddDocuments, loadSchemaConfig } from './schema-adapter.mjs';
+import { lintLldQuality } from './lld-quality-linter.mjs';
+import { createContinuityManager, saveCheckpoint, resumeContext } from './continuity.mjs';
+import { syncHub } from './sync-hub.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const cmd = process.argv[2] || 'status';
@@ -31,13 +34,21 @@ function parseFlags(argv) {
     if (token.startsWith('--')) {
       const key = token.slice(2);
       const next = argv[i + 1];
-      if (!next || next.startsWith('--')) flags[key] = true;
-      else { flags[key] = next; i++; }
+      const val = (!next || next.startsWith('--')) ? true : (i++, next);
+      if (flags[key] === undefined) flags[key] = val;
+      else if (Array.isArray(flags[key])) flags[key].push(val);
+      else flags[key] = [flags[key], val];
     } else {
       positional.push(token);
     }
   }
   return { positional, flags };
+}
+
+function asFlagList(val) {
+  if (!val || val === true) return [];
+  const arr = Array.isArray(val) ? val : [val];
+  return arr.flatMap(v => String(v).split(';').map(s => s.trim()).filter(Boolean));
 }
 
 // ===========================================================================
@@ -119,6 +130,7 @@ function runIsolatedUnitTests() {
 `);
     writeDoc('design/CLEAN-100/lld.md', `
 # LLD: Clean FX Quote
+- **Out of Scope:** Do NOT alter unrelated payment flows.
 - **LLD-01** (ref: FR-01): Use \`BigDecimal\` with \`RoundingMode.HALF_UP\`, enforce \`organizationId\` (CIF isolation), enforce Maker-Checker SoD, evaluate TTL in \`Asia/Ho_Chi_Minh\` via \`X-Server-Time\`, send \`X-Idempotency-Key\` (timeout -> \`SUSPECT\`). [SYMBOL: FxQuoteValidator] [VERIFIED: FxQuoteValidator.java:2]
 `);
     writeDoc('development/CLEAN-100/tasks.md', `
@@ -753,6 +765,393 @@ function runAstGrepRuleSelfTests() {
 }
 
 // ===========================================================================
+// SUITE C: ZERO-SLOP LLD QUALITY LINTER & PROGRESSIVE SPLITTING
+// ===========================================================================
+function runLldQualityLinterUnitTests() {
+  const results = [];
+  const check = (name, fn) => {
+    try { fn(); results.push({ status: 'PASS', name }); }
+    catch (err) { results.push({ status: 'FAIL', name, error: err.message }); }
+  };
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'sdd-lld-lint-'));
+  try {
+    const hub = path.join(tmpRoot, 'ai-sdlc');
+    const sdd = path.join(hub, 'sdd');
+    const mem = path.join(hub, '.kiro/memory');
+    const repo = path.join(tmpRoot, 'fx-payment-service');
+    fs.mkdirSync(path.join(repo, 'src/main/java'), { recursive: true });
+    fs.writeFileSync(path.join(repo, 'src/main/java/SharedGuard.java'), 'public class SharedGuard {}\n');
+    fs.writeFileSync(path.join(repo, 'src/main/java/FxQuoteValidator.java'), 'public class FxQuoteValidator {}\n');
+    sh('git init -b main', repo);
+    sh('git config user.name "Test"', repo);
+    sh('git config user.email "test@local"', repo);
+    sh('git add -A', repo);
+    sh('git commit -m "baseline"', repo);
+
+    const makeCase = (featId, files) => {
+      for (const [rel, body] of Object.entries(files)) {
+        writeTreeFile(sdd, rel.replaceAll('{{F}}', featId), body);
+      }
+    };
+
+    const baseBrd = '# BRD\n- **BR-01**: Lock FX quote for 60s.\n';
+    const baseFsd = [
+      '# FSD',
+      '- **FR-01** (ref: BR-01): Validate quote TTL 60s using server clock for all corporate clients.',
+      '- **FR-02** (ref: BR-01): Block expired approvals immediately with an explicit conflict error code.'
+    ].join('\n') + '\n';
+    const baseTasks = '- [ ] **TASK-01** (ref: LLD-01): Implement quote lock [NEW_SYMBOL: FxQuoteLock]\n';
+    const baseInv = 'Applied Baseline: constitution.md (CIF Isolation, BigDecimal/RoundingMode, Maker-Checker SoD, Asia/Ho_Chi_Minh, Idempotency/SUSPECT).';
+
+    // SC.01: Token bloat (>2000 tokens -> HIGH, blocks readyForCode)
+    const bloatLines = Array.from({ length: 140 }, (_, i) => `- Detail note ${i}: unique rule delta for case ${i * 17 + 3} in FX processing path.`).join('\n');
+    makeCase('SC-BLOAT', {
+      'requirements/{{F}}/brd.md': baseBrd,
+      'requirements/{{F}}/fsd.md': '# FSD\n- **FR-01** (ref: BR-01): Lock FX quote for 60s.\n',
+      'design/{{F}}/lld.md': `# LLD\n## Out of Scope\n- None.\n- **LLD-01** (ref: FR-01): ${baseInv} [NEW_SYMBOL: FxQuoteLock]\n${bloatLines}\n`,
+      'development/{{F}}/tasks.md': baseTasks
+    });
+
+    // SC.02: AI Slop (EN + VI -> WARN, does not block)
+    makeCase('SC-SLOP', {
+      'requirements/{{F}}/brd.md': baseBrd,
+      'requirements/{{F}}/fsd.md': '# FSD\n- **FR-01** (ref: BR-01): Lock FX quote for 60s.\n',
+      'design/{{F}}/lld.md': `# LLD\n## Out of Scope\n- None.\n- **LLD-01** (ref: FR-01): This comprehensive solution seamlessly runs và đảm bảo hiệu năng cao và dễ bảo trì. ${baseInv} [NEW_SYMBOL: FxQuoteLock]\n`,
+      'development/{{F}}/tasks.md': baseTasks
+    });
+
+    // SC.03: Pseudo-code bloat (>15 lines java -> HIGH; >15 lines mermaid/sql -> allowed)
+    const java18 = ['```java', ...Array.from({ length: 18 }, (_, i) => `int v${i} = ${i};`), '```'].join('\n');
+    const mermaid18 = ['```mermaid', 'sequenceDiagram', ...Array.from({ length: 18 }, (_, i) => `A->>B: msg${i}`), '```'].join('\n');
+    const sql18 = ['```sql', ...Array.from({ length: 18 }, (_, i) => `SELECT ${i} FROM fx_quote;`), '```'].join('\n');
+    makeCase('SC-PSEUDO', {
+      'requirements/{{F}}/brd.md': baseBrd,
+      'requirements/{{F}}/fsd.md': '# FSD\n- **FR-01** (ref: BR-01): Lock FX quote for 60s.\n',
+      'design/{{F}}/lld.md': `# LLD\n## Out of Scope\n- None.\n- **LLD-01** (ref: FR-01): ${baseInv} [NEW_SYMBOL: FxQuoteLock]\n${java18}\n`,
+      'development/{{F}}/tasks.md': baseTasks
+    });
+    makeCase('SC-EXEMPT', {
+      'requirements/{{F}}/brd.md': baseBrd,
+      'requirements/{{F}}/fsd.md': '# FSD\n- **FR-01** (ref: BR-01): Lock FX quote for 60s.\n',
+      'design/{{F}}/lld.md': `# LLD\n## Out of Scope\n- None.\n- **LLD-01** (ref: FR-01): ${baseInv} [NEW_SYMBOL: FxQuoteLock]\n${mermaid18}\n${sql18}\n`,
+      'development/{{F}}/tasks.md': baseTasks
+    });
+
+    // SC.04: Internal duplication (Vietnamese diacritics >=55 chars -> HIGH)
+    const dupLine = 'Quy tắc khóa tỷ giá ngoại tệ cho doanh nghiệp lớn phải kiểm tra thời gian hết hạn.';
+    makeCase('SC-DUP', {
+      'requirements/{{F}}/brd.md': baseBrd,
+      'requirements/{{F}}/fsd.md': '# FSD\n- **FR-01** (ref: BR-01): Lock FX quote for 60s.\n',
+      'design/{{F}}/lld.md': `# LLD\n## Out of Scope\n- None.\n## A\n- **LLD-01** (ref: FR-01): ${baseInv} [NEW_SYMBOL: FxQuoteLock]\n- ${dupLine}\n## B\n- ${dupLine}\n`,
+      'development/{{F}}/tasks.md': baseTasks
+    });
+
+    // SC.05: Copied FSD (>=2 verbatim >=65 char lines -> WARN)
+    makeCase('SC-COPY', {
+      'requirements/{{F}}/brd.md': baseBrd,
+      'requirements/{{F}}/fsd.md': baseFsd,
+      'design/{{F}}/lld.md': `# LLD\n## Out of Scope\n- None.\n- **LLD-01** (ref: FR-01, FR-02): ${baseInv} [NEW_SYMBOL: FxQuoteLock]\n- **FR-01** (ref: BR-01): Validate quote TTL 60s using server clock for all corporate clients.\n- **FR-02** (ref: BR-01): Block expired approvals immediately with an explicit conflict error code.\n`,
+      'development/{{F}}/tasks.md': baseTasks
+    });
+
+    // SC.06: Missing Non-Goals (WARN)
+    makeCase('SC-NONG', {
+      'requirements/{{F}}/brd.md': baseBrd,
+      'requirements/{{F}}/fsd.md': '# FSD\n- **FR-01** (ref: BR-01): Lock FX quote for 60s.\n',
+      'design/{{F}}/lld.md': `# LLD\n- **LLD-01** (ref: FR-01): ${baseInv} [NEW_SYMBOL: FxQuoteLock]\n`,
+      'development/{{F}}/tasks.md': baseTasks
+    });
+
+    // SC.07: Progressive splitting (lld-index + lld-be-fx + lld-mfe-fx) + [OPERATION:] + REUSE_ONLY in slice
+    makeCase('SC-SPLIT', {
+      'requirements/{{F}}/brd.md': baseBrd,
+      'requirements/{{F}}/fsd.md': baseFsd,
+      'design/{{F}}/lld-index.md': `# LLD Index\n## Out of Scope\n- Do NOT change settlement batch.\n- **LLD-01** (ref: FR-01): ${baseInv} [SYMBOL: FxQuoteValidator] [VERIFIED: FxQuoteValidator.java:1]\n`,
+      'design/{{F}}/lld-be-fx.md': `# LLD BE\n| \`REUSE_ONLY\` | Import only | \`SharedGuard\` |\n- **API-01** (ref: FR-02): \`POST /api/v1/fx/quotes/lock\` [OPERATION: lockFxQuote]\n`,
+      'design/{{F}}/lld-mfe-fx.md': `# LLD MFE\n- **LLD-02** (ref: FR-01): Countdown bound to X-Server-Time. [NEW_SYMBOL: FxCountdown]\n`,
+      'development/{{F}}/tasks.md': '- [ ] **TASK-01** (ref: LLD-01, API-01, LLD-02): Implement split FX quote lock\n'
+    });
+
+    const engine = createEngine({
+      hubDir: hub, workspaceRoot: tmpRoot, sddDir: sdd, memoryDir: mem, skipAutoGraphify: true
+    });
+    const state = engine.syncAll({ rebuildGraphify: false, autoInitCodegraph: false });
+
+    check('SC.01: LLD_TOKEN_BLOAT (>2000 tokens -> HIGH, blocks readyForCode)', () => {
+      const f = state.features['SC-BLOAT'];
+      assert.equal(f.readyForCode, false);
+      assert.ok(f.gaps.some(g => g.type === 'LLD_TOKEN_BLOAT' && g.severity === 'HIGH'));
+    });
+
+    check('SC.02: LLD_AI_SLOP (EN + VI filler phrases -> WARN, does not block)', () => {
+      const f = state.features['SC-SLOP'];
+      assert.equal(f.readyForCode, true, JSON.stringify(f.gaps));
+      assert.ok(f.gaps.some(g => g.type === 'LLD_AI_SLOP' && g.severity === 'WARN' && g.detail.includes('seamlessly') && g.detail.includes('đảm bảo hiệu năng cao')));
+    });
+
+    check('SC.03: LLD_PSEUDOCODE_BLOAT (>15 java lines -> HIGH; mermaid/sql exempt)', () => {
+      const bad = state.features['SC-PSEUDO'];
+      const good = state.features['SC-EXEMPT'];
+      assert.equal(bad.readyForCode, false);
+      assert.ok(bad.gaps.some(g => g.type === 'LLD_PSEUDOCODE_BLOAT' && g.severity === 'HIGH'));
+      assert.equal(good.readyForCode, true, JSON.stringify(good.gaps));
+      assert.equal(good.gaps.filter(g => g.type === 'LLD_PSEUDOCODE_BLOAT').length, 0);
+    });
+
+    check('SC.04: LLD_INTERNAL_DUPLICATION (VI diacritics duplicate -> HIGH)', () => {
+      const f = state.features['SC-DUP'];
+      assert.equal(f.readyForCode, false);
+      assert.ok(f.gaps.some(g => g.type === 'LLD_INTERNAL_DUPLICATION' && g.severity === 'HIGH'));
+    });
+
+    check('SC.05: LLD_COPIED_FSD (>=2 verbatim >=65-char FSD lines -> WARN)', () => {
+      const f = state.features['SC-COPY'];
+      assert.ok(f.gaps.some(g => g.type === 'LLD_COPIED_FSD' && g.severity === 'WARN'), JSON.stringify(f.gaps));
+    });
+
+    check('SC.06: LLD_MISSING_NON_GOALS (missing Out of Scope -> WARN)', () => {
+      const f = state.features['SC-NONG'];
+      assert.equal(f.readyForCode, true, JSON.stringify(f.gaps));
+      assert.ok(f.gaps.some(g => g.type === 'LLD_MISSING_NON_GOALS' && g.severity === 'WARN'));
+    });
+
+    check('SC.07: Split LLDs pass 0 gaps, [OPERATION:] anchors, and verifyDiff guards REUSE_ONLY in slice', () => {
+      const f = state.features['SC-SPLIT'];
+      assert.equal(f.readyForCode, true, JSON.stringify(f.gaps));
+      assert.equal(f.gaps.length, 0, JSON.stringify(f.gaps));
+      assert.equal(f.coverage.lldCodeAnchorPct, 100);
+      fs.writeFileSync(path.join(repo, 'src/main/java/SharedGuard.java'), 'public class SharedGuard { /* dirty */ }\n');
+      const vd = verifyDiff('SC-SPLIT', { hubDir: hub, workspaceRoot: tmpRoot, sddDir: sdd, memoryDir: mem, allowNoTests: true });
+      assert.equal(vd.passed, false);
+      assert.ok(vd.fails.some(x => x.layer === 'WRITE_SCOPE' && x.file.includes('SharedGuard.java')));
+      fs.writeFileSync(path.join(repo, 'src/main/java/SharedGuard.java'), 'public class SharedGuard {}\n');
+    });
+
+    check('SC.08: gatePolicy.severityOverrides downgrades LLD_TOKEN_BLOAT to WARN', () => {
+      const cfg = loadSchemaConfig(hub);
+      cfg.gatePolicy = { enforcement: 'gradual', severityOverrides: { LLD_TOKEN_BLOAT: 'WARN' } };
+      const overrideEngine = createEngine({
+        hubDir: hub, workspaceRoot: tmpRoot, sddDir: sdd, memoryDir: mem, skipAutoGraphify: true, schemaConfig: cfg
+      });
+      const s = overrideEngine.syncAll({ rebuildGraphify: false, autoInitCodegraph: false });
+      const f = s.features['SC-BLOAT'];
+      assert.equal(f.readyForCode, true, JSON.stringify(f.gaps));
+      assert.ok(f.gaps.some(g => g.type === 'LLD_TOKEN_BLOAT' && g.severity === 'WARN'));
+    });
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+
+  console.log('\n=== SUITE C: ZERO-SLOP LLD QUALITY LINTER & SPLITTING ===');
+  for (const r of results) console.log(`[${r.status}] ${r.name}${r.error ? ` -> ${r.error}` : ''}`);
+  return results.filter(r => r.status === 'FAIL').length;
+}
+
+// ===========================================================================
+// SUITE D: CROSS-CHAT SESSION CONTINUITY E2E (Fresh MCP Process)
+// ===========================================================================
+async function runCrossChatContinuityTests() {
+  const results = [];
+  const check = async (name, fn) => {
+    try { await fn(); results.push({ status: 'PASS', name }); }
+    catch (err) { results.push({ status: 'FAIL', name, error: err.message }); }
+  };
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'sdd-continuity-'));
+  let child = null;
+  let rl = null;
+  try {
+    const tmpHub = path.join(tmpRoot, 'ai-sdlc');
+    const tmpSdd = path.join(tmpHub, 'sdd');
+    const tmpMem = path.join(tmpHub, '.kiro/memory');
+    const tmpRepo = path.join(tmpRoot, 'fx-payment-service');
+    const tmpGraphDir = path.join(tmpRoot, 'graphify-out');
+
+    fs.mkdirSync(path.join(tmpRepo, 'src/main/java'), { recursive: true });
+    fs.mkdirSync(tmpGraphDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpRepo, 'src/main/java/FxQuoteValidator.java'),
+      'public class FxQuoteValidator {\n  public boolean ok() { return true; }\n}\n'
+    );
+    fs.writeFileSync(
+      path.join(tmpGraphDir, 'graph.json'),
+      JSON.stringify({ nodes: [{ id: 'FxQuoteValidator', label: 'FxQuoteValidator' }] })
+    );
+    sh('git init -b main', tmpRepo);
+    sh('git config user.name "Test"', tmpRepo);
+    sh('git config user.email "test@local"', tmpRepo);
+    sh('git add -A', tmpRepo);
+    sh('git commit -m "baseline"', tmpRepo);
+
+    writeTreeFile(tmpSdd, 'requirements/CONT-01/brd.md', '# BRD\n- **BR-01**: Lock FX quote for 60s.\n');
+    writeTreeFile(tmpSdd, 'requirements/CONT-01/fsd.md', '# FSD\n- **FR-01** (ref: BR-01): Validate quote TTL 60s.\n');
+    writeTreeFile(tmpSdd, 'design/CONT-01/lld.md', '# LLD\n## Out of Scope\n- Do NOT touch batch.\n- **LLD-01** (ref: FR-01): Enforce CIF isolation, BigDecimal, Maker-Checker, Asia/Ho_Chi_Minh, X-Idempotency-Key/SUSPECT. [SYMBOL: FxQuoteValidator] [VERIFIED: FxQuoteValidator.java:1]\n');
+    writeTreeFile(tmpSdd, 'development/CONT-01/tasks.md', '- [ ] **TASK-01** (ref: LLD-01): Implement validator.\n');
+
+    const continuity = createContinuityManager({
+      hubDir: tmpHub, workspaceRoot: tmpRoot, sddDir: tmpSdd, memoryDir: tmpMem, skipAutoGraphify: true
+    });
+
+    const saved = continuity.saveCheckpoint({
+      featureId: 'CONT-01',
+      phase: 'LLD_READY',
+      completed: ['Closed FR-01 gaps', 'Generated Zero-Slop LLD'],
+      decisions: ['Use Strategy pattern for TTL check', 'No Flyway migration needed'],
+      blockers: [],
+      nextAction: 'Run @sdd-implement-task.md for TASK-01',
+      pointers: ['sdd/design/CONT-01/lld.md', 'sdd/development/CONT-01/tasks.md']
+    });
+
+    await check('SD.01: saveCheckpoint writes JSON + SESSION-HANDOFF.md <= 600 tokens', () => {
+      assert.equal(saved.saved, true);
+      assert.ok(fs.existsSync(saved.checkpointFile));
+      assert.ok(fs.existsSync(saved.handoffFile));
+      assert.ok(saved.handoffTokens <= 600, `Handoff too large: ${saved.handoffTokens} tokens`);
+    });
+
+    // Simulate closing chat, editing 1 FSD file + 1 Java file on disk
+    const tWait = Date.now();
+    while (Date.now() - tWait < 15) {}
+    fs.writeFileSync(
+      path.join(tmpSdd, 'requirements/CONT-01/fsd.md'),
+      '# FSD\n- **FR-01** (ref: BR-01): Validate quote TTL 60s with server UTC clock.\n'
+    );
+    fs.writeFileSync(
+      path.join(tmpRepo, 'src/main/java/FxQuoteValidator.java'),
+      'public class FxQuoteValidator {\n  public boolean ok() { return false; }\n}\n'
+    );
+
+    // Spawn a brand-new cli.mjs mcp process simulating a fresh chat
+    child = spawn(process.execPath, [__filename, 'mcp'], {
+      env: { ...process.env, SDD_HUB_DIR: tmpHub, SDD_WORKSPACE_ROOT: tmpRoot, SDD_SKIP_AUTO_GRAPHIFY: '1' },
+      stdio: ['pipe', 'pipe', 'pipe']
+    });
+    const pending = new Map();
+    rl = readline.createInterface({ input: child.stdout, terminal: false });
+    rl.on('line', (line) => {
+      try {
+        const msg = JSON.parse(line);
+        if (msg.id !== undefined && pending.has(msg.id)) {
+          pending.get(msg.id)(msg);
+          pending.delete(msg.id);
+        }
+      } catch {}
+    });
+    const rpc = (id, method, params = {}) => new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`Timeout waiting for ${method}`)), 5000);
+      pending.set(id, (msg) => { clearTimeout(timer); resolve(msg); });
+      child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+    });
+
+    await rpc(1, 'initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'new-chat', version: '1.0' } });
+    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
+    const callRes = await rpc(2, 'tools/call', { name: 'sdd_resume_context', arguments: { featureId: 'CONT-01' } });
+    const rawText = callRes.result?.content?.[0]?.text || '{}';
+    const packet = JSON.parse(rawText);
+    const packetTokens = Math.ceil(rawText.length / 3.8);
+
+    await check('SD.02: fresh MCP process detects post-checkpoint FSD + Java deltas in <100ms', () => {
+      assert.ok(packet.deltaSinceLastChat.sddFilesAddedOrModified.some(f => f.includes('fsd.md')), JSON.stringify(packet.deltaSinceLastChat));
+      assert.ok(packet.deltaSinceLastChat.newLocalDirtyFiles.some(f => f.includes('FxQuoteValidator.java')), JSON.stringify(packet.deltaSinceLastChat));
+      assert.ok(packet.elapsedMs < 100, `elapsedMs=${packet.elapsedMs}ms (expected <100ms)`);
+    });
+
+    await check('SD.03: Resume Packet preserves exact nextAction/decisions and stays <= 800 tokens', () => {
+      assert.equal(packet.phase, 'LLD_READY');
+      assert.equal(packet.nextAction, 'Run @sdd-implement-task.md for TASK-01');
+      assert.ok(packet.decisions.includes('Use Strategy pattern for TTL check'));
+      assert.ok(packetTokens <= 800, `Resume packet too large: ${packetTokens} tokens`);
+    });
+  } finally {
+    if (rl) rl.close();
+    if (child) {
+      child.stdin.end();
+      child.kill('SIGTERM');
+    }
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+
+  console.log('\n=== SUITE D: CROSS-CHAT SESSION CONTINUITY E2E ===');
+  for (const r of results) console.log(`[${r.status}] ${r.name}${r.error ? ` -> ${r.error}` : ''}`);
+  return results.filter(r => r.status === 'FAIL').length;
+}
+
+// ===========================================================================
+// SUITE E: SAFE HUB SYNC (Framework Allowlist + SHA-256 Preserve Guarantee)
+// ===========================================================================
+function runSafeSyncUnitTests() {
+  const results = [];
+  const check = (name, fn) => {
+    try { fn(); results.push({ status: 'PASS', name }); }
+    catch (err) { results.push({ status: 'FAIL', name, error: err.message }); }
+  };
+
+  const tmpTarget = fs.mkdtempSync(path.join(os.tmpdir(), 'sdd-safe-sync-'));
+  try {
+    const preservedContents = {
+      'sdd/requirements/FX-900/fsd.md': '# FSD FX-900\nDo NOT overwrite.\n',
+      'sdd/design/FX-900/lld.md': '# LLD FX-900\nKeep exact project design.\n',
+      'sdd/development/FX-900/tasks.md': '- [ ] TASK-01\n',
+      'sdd/testing/FX-900/test-matrix.md': '# Test Matrix\n',
+      'sdd/constitution.md': '# Bank Constitution vCustom\n',
+      'sdd/ontology.json': '{"concepts":[{"domain":"fx"}]}\n',
+      'sdd/domains/golden-references.md': '# Custom Golden Refs\n',
+      'sdd-schema.config.json': '{"schemaVersion":"1.0","mode":"manual"}\n',
+      'workspaces/fx.code-workspace': '{"folders":[]}\n',
+      '.kiro/steering/domain-glossary.md': '---\ninclusion: always\n---\n# Custom Glossary\n',
+      '.kiro/steering/domains/fx.md': '# Custom FX Domain\n',
+      '.kiro/memory/episodes.jsonl': '{"ts":"2026-12-01","rule":"Keep me"}\n'
+    };
+    for (const [rel, body] of Object.entries(preservedContents)) {
+      writeTreeFile(tmpTarget, rel, body);
+    }
+    writeTreeFile(tmpTarget, 'tools/sdd-brain/cli.mjs', '// old v5 cli.mjs\n');
+
+    const manifest = syncHub({ sourceHubDir: HUB_DIR, targetHubDir: tmpTarget, skipHostChecks: true });
+
+    check('SE.01: sync-hub updates framework files to v6 & writes sync-manifest.json', () => {
+      assert.equal(manifest.version, '6.0.0');
+      assert.equal(manifest.preservedIntegrityOk, true);
+      for (const rel of [
+        'tools/sdd-brain/lld-quality-linter.mjs',
+        'tools/sdd-brain/continuity.mjs',
+        'tools/sdd-brain/sync-hub.mjs',
+        'tools/sdd-brain/cli.mjs',
+        'sgconfig.yml',
+        '.kiro/workflows/sdd-generate-lld.md',
+        '.kiro/steering/graph-first-policy.md',
+        'install.sh'
+      ]) {
+        assert.ok(fs.existsSync(path.join(tmpTarget, rel)), `Missing synced file: ${rel}`);
+      }
+      const mFile = path.join(tmpTarget, '.kiro/memory/sync-manifest.json');
+      assert.ok(fs.existsSync(mFile));
+      assert.equal(JSON.parse(fs.readFileSync(mFile, 'utf8')).version, '6.0.0');
+    });
+
+    check('SE.02: 100% of preserved project files retain identical contents & SHA-256', () => {
+      assert.equal(manifest.preservedFilesVerified, Object.keys(preservedContents).length);
+      for (const [rel, expected] of Object.entries(preservedContents)) {
+        const actual = fs.readFileSync(path.join(tmpTarget, rel), 'utf8');
+        assert.equal(actual, expected, `Preserved file mutated: ${rel}`);
+      }
+    });
+
+    check('SE.03: overwritten framework file backed up under .kiro/memory/sync-backups/', () => {
+      assert.ok(manifest.backedUpFiles.includes('tools/sdd-brain/cli.mjs'));
+      assert.ok(manifest.backupDir && fs.existsSync(path.join(manifest.backupDir, 'tools/sdd-brain/cli.mjs')));
+    });
+  } finally {
+    fs.rmSync(tmpTarget, { recursive: true, force: true });
+  }
+
+  console.log('\n=== SUITE E: SAFE HUB SYNC ===');
+  for (const r of results) console.log(`[${r.status}] ${r.name}${r.error ? ` -> ${r.error}` : ''}`);
+  return results.filter(r => r.status === 'FAIL').length;
+}
+
+// ===========================================================================
 // SUITE 5: MCP JSON-RPC PROTOCOL SMOKE TEST
 // ===========================================================================
 async function runMcpSmokeTest() {
@@ -762,11 +1161,13 @@ async function runMcpSmokeTest() {
     'sdd_check_drift',
     'sdd_traceability_matrix',
     'sdd_partition_feature',
-    'sdd_record_lesson'
+    'sdd_record_lesson',
+    'sdd_save_checkpoint',
+    'sdd_resume_context'
   ];
 
   const child = spawn(process.execPath, [__filename, 'mcp'], {
-    env: { ...process.env, SDD_WORKSPACE_ROOT: tmpWs },
+    env: { ...process.env, SDD_WORKSPACE_ROOT: tmpWs, SDD_SKIP_AUTO_GRAPHIFY: '1' },
     stdio: ['pipe', 'pipe', 'pipe']
   });
 
@@ -798,8 +1199,8 @@ async function runMcpSmokeTest() {
 
     const listRes = await rpc(2, 'tools/list');
     const names = (listRes.result?.tools || []).map(t => t.name).sort();
-    assert.deepEqual(names, [...expectedTools].sort(), `Expected 5 tools, got: ${names.join(', ')}`);
-    console.log(`[PASS] S5.02: MCP tools/list returned exact 5 tools (${names.join(', ')})`);
+    assert.deepEqual(names, [...expectedTools].sort(), `Expected 7 tools, got: ${names.join(', ')}`);
+    console.log(`[PASS] S5.02: MCP tools/list returned exact 7 tools (${names.join(', ')})`);
 
     const callRes = await rpc(3, 'tools/call', { name: 'sdd_get_context', arguments: { featureOrDomain: 'SAMPLE-001' } });
     const parsed = JSON.parse(callRes.result?.content?.[0]?.text || '{}');
@@ -878,13 +1279,23 @@ function runWorkspaceHealthTests() {
     syncAll({ rebuildGraphify: false });
   }
 
-  // Sample feature gate check
+  // Sample / Live feature gate check (portable across template ai-sdlc and live project hubs)
   const sampleState = syncAll({ rebuildGraphify: false });
   const sample = sampleState.features['SAMPLE-001-fx-quote-lock'];
-  if (sample && sample.readyForCode && sampleState.piiAlerts.length === 0) {
-    ok('S6.05: Sample Feature Gate (SAMPLE-001)', `READY (Blockers:${sample.gapSummary.blockers}, Highs:${sample.gapSummary.highs})`);
+  if (sample) {
+    if (sample.readyForCode && sampleState.piiAlerts.length === 0) {
+      ok('S6.05: Sample Feature Gate (SAMPLE-001)', `READY (Blockers:${sample.gapSummary.blockers}, Highs:${sample.gapSummary.highs})`);
+    } else {
+      fail('S6.05: Sample Feature Gate (SAMPLE-001)', JSON.stringify(sample.gaps));
+    }
   } else {
-    fail('S6.05: Sample Feature Gate (SAMPLE-001)', sample ? JSON.stringify(sample.gaps) : 'SAMPLE-001-fx-quote-lock missing');
+    const allFeats = Object.values(sampleState.features || {});
+    const readyCount = allFeats.filter(f => f.readyForCode).length;
+    if (allFeats.length > 0 && readyCount >= 1 && sampleState.piiAlerts.length === 0) {
+      ok('S6.05: Live Feature Gate', `${readyCount}/${allFeats.length} ready, 0 PII alerts`);
+    } else {
+      fail('S6.05: Live Feature Gate', `features=${allFeats.length}, ready=${readyCount}, pii=${sampleState.piiAlerts.length}`);
+    }
   }
 
   // Kiro MCP Dual-Server Hygiene check (no colliding graphify/gitnexus/serena MCP)
@@ -938,12 +1349,18 @@ function runPreCodeGate(featureId) {
   }
 
   let blocked = false;
+  let hasLldBlock = false;
   console.log('\n=== PRE-CODE READINESS GATE ===');
   for (const f of targets) {
-    console.log(`[${f.readyForCode ? 'PASS' : 'BLOCKED'}] ${f.id} | BRD->FSD:${f.coverage.brdToFsdPct ?? '—'}% | FSD->LLD:${f.coverage.fsdToLldPct ?? '—'}% | Blockers:${f.gapSummary.blockers} | Highs:${f.gapSummary.highs}`);
+    console.log(`[${f.readyForCode ? 'PASS' : 'BLOCKED'}] ${f.id} | BRD->FSD:${f.coverage.brdToFsdPct ?? '—'}% | FSD->LLD:${f.coverage.fsdToLldPct ?? '—'}% | LLD:~${f.lldQuality?.totalTokens ?? 0}t | Blockers:${f.gapSummary.blockers} | Highs:${f.gapSummary.highs} | Warns:${f.gapSummary.warns ?? 0}`);
+    const warns = f.gaps.filter(x => x.severity === 'WARN');
+    for (const w of warns) {
+      console.log(`   - [WARN | ${w.type}] ${w.id}: ${w.detail}`);
+    }
     if (!f.readyForCode) {
       blocked = true;
       for (const g of f.gaps.filter(x => x.severity === 'BLOCKER' || x.severity === 'HIGH')) {
+        if (String(g.type || '').startsWith('LLD_')) hasLldBlock = true;
         console.log(`   - [${g.severity} | ${g.type}] ${g.id}: ${g.detail}`);
       }
     }
@@ -951,6 +1368,9 @@ function runPreCodeGate(featureId) {
 
   if (blocked) {
     console.log('\n=> Action: Run @sdd-gap-closer.md in Kiro to resolve gaps before generating code.');
+    if (hasLldBlock) {
+      console.log('=> LLD Quality Action: Apply the 4-question Anti-Slop pass, remove pseudo-code/duplication, or split into lld-index.md + lld-<slice>.md.');
+    }
     process.exit(1);
   }
   console.log('\n=> ALL CLEAR: Spec & LLD aligned. Safe to generate tasks/code.');
@@ -983,6 +1403,82 @@ if (cmd === 'daemon') {
   console.log(`[sdd-brain] Synced in ${s.durationMs}ms | Gaps:${s.traceabilityGaps.length} | Drift:${s.driftAlerts.length} | PII:${s.piiAlerts.length}`);
 } else if (cmd === 'gate') {
   runPreCodeGate(process.argv[3]);
+} else if (cmd === 'resume') {
+  const { positional, flags } = parseFlags(process.argv.slice(3));
+  const packet = resumeContext({ featureId: positional[0] });
+  if (flags.json) {
+    console.log(JSON.stringify(packet, null, 2));
+  } else {
+    const tokens = Math.ceil(JSON.stringify(packet).length / 3.8);
+    console.log(`\n=== SESSION RESUME PACKET (~${tokens} tokens | ${packet.elapsedMs}ms) ===`);
+    console.log(`Feature: ${packet.featureId} | Phase: ${packet.phase} | Last Saved: ${packet.lastSavedAt || 'none'}`);
+    console.log(`Next Action: ${packet.nextAction}`);
+    console.log(`SDD Changed Since Checkpoint: ${packet.deltaSinceLastChat.sddFilesAddedOrModified.join(', ') || 'none'}`);
+    console.log(`Repos w/ New Commits: ${packet.deltaSinceLastChat.reposWithNewCommits.map(r => `${r.repo}(${r.fromHead}->${r.toHead})`).join(', ') || 'none'}`);
+    console.log(`New Local Dirty Files: ${packet.deltaSinceLastChat.newLocalDirtyFiles.join(', ') || 'none'}`);
+    console.log(`Gate: ${packet.deltaSinceLastChat.currentGateStatus.readyForCode ? 'PASS' : 'BLOCKED'} | B:${packet.deltaSinceLastChat.currentGateStatus.gapSummary.blockers} H:${packet.deltaSinceLastChat.currentGateStatus.gapSummary.highs} W:${packet.deltaSinceLastChat.currentGateStatus.gapSummary.warns ?? 0}`);
+    if (packet.decisions.length) console.log(`Decisions: ${packet.decisions.join(' | ')}`);
+    if (packet.blockers.length) console.log(`Blockers: ${packet.blockers.join(' | ')}`);
+    console.log(`Open ONLY: ${packet.mustReadPointers.join(', ') || 'none'}`);
+  }
+} else if (cmd === 'checkpoint') {
+  const { positional, flags } = parseFlags(process.argv.slice(3));
+  const featId = positional[0];
+  if (!featId || !flags.phase || !flags.next) {
+    console.error('Usage: cli.mjs checkpoint <featureId> --phase <PHASE> --next "<action>" [--decision "<d>"] [--completed "<c>"] [--blocker "<b>"] [--pointer "<p>"] [--json]');
+    process.exit(1);
+  }
+  const res = saveCheckpoint({
+    featureId: featId,
+    phase: flags.phase,
+    nextAction: flags.next,
+    completed: asFlagList(flags.completed),
+    decisions: asFlagList(flags.decision),
+    blockers: asFlagList(flags.blocker),
+    pointers: asFlagList(flags.pointer)
+  });
+  if (flags.json) console.log(JSON.stringify(res, null, 2));
+  else console.log(`[CHECKPOINT SAVED] ${res.featureId} (${res.phase}) -> ${res.checkpointFile} | handoff ~${res.handoffTokens}t`);
+} else if (cmd === 'sync-to') {
+  const { positional, flags } = parseFlags(process.argv.slice(3));
+  const target = positional[0];
+  if (!target) {
+    console.error('Usage: cli.mjs sync-to <target-hub-dir> [--dry-run] [--json]');
+    process.exit(1);
+  }
+  const manifest = syncHub({ targetHubDir: target, dryRun: Boolean(flags['dry-run']) });
+  if (flags.json) {
+    console.log(JSON.stringify(manifest, null, 2));
+  } else {
+    console.log(`\n=== SAFE HUB SYNC v${manifest.version}${manifest.dryRun ? ' (DRY-RUN)' : ''} ===`);
+    console.log(`Target: ${path.resolve(target)}`);
+    console.log(`Synced: ${manifest.syncedFiles.length} | Unchanged: ${manifest.unchangedFiles.length} | Backed up: ${manifest.backedUpFiles.length}`);
+    console.log(`Preserved project files verified (SHA-256): ${manifest.preservedFilesVerified} (OK=${manifest.preservedIntegrityOk})`);
+    if (manifest.mcpCheck) console.log(`MCP check: ${manifest.mcpCheck.status} | pointsToTargetHub=${manifest.mcpCheck.pointsToTargetHub} | collisions=${manifest.mcpCheck.collisions.length}`);
+    if (manifest.daemonStatus) console.log(`Daemon: active=${manifest.daemonStatus.active} restarted=${manifest.daemonStatus.restarted}`);
+  }
+} else if (cmd === 'lint-lld') {
+  const { positional, flags } = parseFlags(process.argv.slice(3));
+  const lldPath = positional[0];
+  if (!lldPath || !fs.existsSync(lldPath)) {
+    console.error('Usage: cli.mjs lint-lld <lldPath> [--fsd <fsdPath>] [--max-tokens <N>] [--max-code-lines <N>] [--json]');
+    process.exit(1);
+  }
+  const opts = {};
+  if (flags.fsd) opts.fsdPath = flags.fsd;
+  if (flags['max-tokens']) opts.maxTokens = Number(flags['max-tokens']);
+  if (flags['max-code-lines']) opts.maxCodeBlockLines = Number(flags['max-code-lines']);
+  const res = lintLldQuality(lldPath, opts);
+  if (flags.json) {
+    console.log(JSON.stringify(res, null, 2));
+  } else {
+    console.log(`\n=== ZERO-SLOP LLD LINTER ===`);
+    console.log(`[${res.passed ? 'PASS' : 'BLOCKED'}] ${lldPath} | ~${res.tokens} tokens | Findings: ${res.findings.length}`);
+    for (const f of res.findings) {
+      console.log(`   - [${f.severity} | ${f.type}] ${f.detail}`);
+    }
+  }
+  process.exit(res.passed ? 0 : 1);
 } else if (cmd === 'verify-diff') {
   const feat = process.argv[3] && !process.argv[3].startsWith('--') ? process.argv[3] : '';
   const allowNoTests = process.argv.includes('--allow-no-tests');
@@ -1056,9 +1552,12 @@ if (cmd === 'daemon') {
   const dialectFails = runSchemaAdapterMultiDialectTests();
   const initFails = runInitSchemaUnitTests();
   const repoMgrFails = runRepoManagerUnitTests();
+  const lldQualityFails = runLldQualityLinterUnitTests();
+  const continuityFails = await runCrossChatContinuityTests();
+  const safeSyncFails = runSafeSyncUnitTests();
   const mcpFails = await runMcpSmokeTest();
   const liveFails = process.argv.includes('--unit-only') ? 0 : runWorkspaceHealthTests();
-  const totalFails = astGrepFails + unitFails + dialectFails + initFails + repoMgrFails + mcpFails + liveFails;
+  const totalFails = astGrepFails + unitFails + dialectFails + initFails + repoMgrFails + lldQualityFails + continuityFails + safeSyncFails + mcpFails + liveFails;
   console.log(`\n[SUMMARY] Failed checks: ${totalFails}`);
   process.exit(totalFails > 0 ? 1 : 0);
 } else if (cmd === 'status') {
@@ -1072,6 +1571,6 @@ if (cmd === 'daemon') {
     piiAlerts: s.piiAlerts.length
   }, null, 2));
 } else {
-  console.error(`Unknown command: ${cmd}\nUsage: cli.mjs <daemon|mcp|compile|partition <featureId>|sync [--graphify] [--compile]|init-schema [--dry-run] [--force] [--strict] [--json]|gate [featureId]|verify-diff [featureId] [--strict] [--allow-no-tests]|add-repo <url|name> [--workspace <domain>] [--branch <branch>] [--name <name>] [--skip-tools]|remove-repo <name> [--workspace <domain>] [--delete] [--force] [--skip-tools]|test [--unit-only]|status>`);
+  console.error(`Unknown command: ${cmd}\nUsage: cli.mjs <daemon|mcp|compile|partition <featureId>|sync [--graphify] [--compile]|sync-to <target-hub-dir> [--dry-run] [--json]|resume [featureId] [--json]|checkpoint <featureId> --phase <PHASE> --next "<action>"|init-schema [--dry-run] [--force] [--strict] [--json]|gate [featureId]|lint-lld <lldPath> [--fsd <fsdPath>] [--max-tokens <N>] [--max-code-lines <N>] [--json]|verify-diff [featureId] [--strict] [--allow-no-tests]|add-repo <url|name> [--workspace <domain>] [--branch <branch>] [--name <name>] [--skip-tools]|remove-repo <name> [--workspace <domain>] [--delete] [--force] [--skip-tools]|test [--unit-only]|status>`);
   process.exit(1);
 }

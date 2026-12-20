@@ -9,3 +9,4 @@ inclusion: always
 4. **Zero Prompt-Cache Churn:** NEVER edit `.kiro/steering/` files mid-task. When a hidden business rule or user correction occurs, call `sdd-brain:sdd_record_lesson` (appends one compact JSON line to `.kiro/memory/episodes.jsonl`).
 5. **Cold Path Only:** Never register Graphify as an MCP server. Use `graphify extract . --code-only` strictly via CLI/daemon.
 6. **Large-file outline:** After CodeGraph, run `ast-grep outline <file> --pub-members` on files >300 lines to save tokens.
+7. **New Chat Continuity (0 Re-Ingest):** At the start of a new chat continuing a feature, call `sdd-brain:sdd_resume_context` FIRST instead of re-reading repository files; call `sdd-brain:sdd_save_checkpoint` at the end of every phase.

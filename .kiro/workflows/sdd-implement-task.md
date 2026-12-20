@@ -1,14 +1,15 @@
 ---
 inclusion: manual
-description: v5 Governed Task Implementer — enforces cli.mjs gate, Repo DNA, Search-Before-Write reuse proof, Blast Radius safe extension, flow lock, and cli.mjs verify-diff.
+description: v6 Governed Task Implementer — resumes via sdd_resume_context, enforces cli.mjs gate, Repo DNA, Search-Before-Write, Blast Radius, verify-diff, and auto-checkpoint.
 ---
-# Skill v5: Governed Task Implementer (Repo-DNA, Reuse-First, Zero-Impact, Flow-Fidelity)
+# Skill v6: Governed Task Implementer (Repo-DNA, Reuse-First, Zero-Impact, Flow-Fidelity)
 
 ## Input
 - Feature ID: `{{FEATURE_ID}}`
 - Task ID: `{{TASK_ID}}` (from `sdd/development/{{FEATURE_ID}}/tasks.md`)
 
-## STEP 0 — Mandatory Readiness Gate Check
+## STEP 0 — Continuity Resume & Readiness Gate Check
+0. If continuing in a new chat, call `sdd-brain:sdd_resume_context(featureId="{{FEATURE_ID}}")` FIRST to inherit decisions and delta without re-reading the repo.
 1. Run `node tools/sdd-brain/cli.mjs gate {{FEATURE_ID}}`. If `BLOCKED`, **STOP immediately**.
 2. Call `sdd-brain:sdd_get_context(featureOrDomain="{{FEATURE_ID}}", includeRawMarkdown=true)`.
 3. Extract ONLY `{{TASK_ID}}`, its linked `LLD-xx`/`API-xx`/`EVT-xx`, `FR-xx`/`AC-xx`, and the **Write-Scope Bounding Box**.
@@ -24,7 +25,7 @@ description: v5 Governed Task Implementer — enforces cli.mjs gate, Repo DNA, S
 3. **Strict Write-Scope Lock:** NEVER edit any file listed under `REUSE_ONLY` without explicit user approval.
 
 ## STEP 3 — Flow-Fidelity Implementation & AC-Mapped Tests
-1. **Flow & Signature Lock (~15 lines):** Confirm exact call sequence matches `lld.md` Section 2 & 5 before editing files.
+1. **Flow & Signature Lock (~15 lines):** Confirm exact call sequence matches `lld.md` Section 2 & 4 (or `lld-index.md` + repo slice `lld-*.md` when split) before editing files.
 2. **Surgical Code + Tests:**
    - Follow `<target-repo>.dna.md` conventions strictly.
    - Enforce all Banking Invariants (`organizationId`/`cifNumber`, Maker-Checker SoD, `BigDecimal` + `RoundingMode`, `Asia/Ho_Chi_Minh` + `X-Server-Time`, `X-Idempotency-Key` + `SUSPECT`, zero PII logs, no direct `localStorage` JWT or sibling MFE imports).
@@ -36,3 +37,4 @@ description: v5 Governed Task Implementer — enforces cli.mjs gate, Repo DNA, S
 2. Fix any reported violations and re-run targeted tests + `verify-diff` until exit code `0`.
 3. Mark `{{TASK_ID}}` as `[x]` in `sdd/development/{{FEATURE_ID}}/tasks.md` and update `[VERIFIED: File:line]` anchors if changed.
 4. Record any newly discovered legacy rule via `sdd-brain:sdd_record_lesson`.
+5. Call `sdd-brain:sdd_save_checkpoint(featureId="{{FEATURE_ID}}", phase="IMPLEMENTING" | "VERIFY_DIFF" | "DONE", completed=["{{TASK_ID}}"], decisions=[...], blockers=[], nextAction="<next TASK-xx or PR review>", pointers=["sdd/development/{{FEATURE_ID}}/tasks.md", "sdd/design/{{FEATURE_ID}}/lld.md"])` so the next task can start cleanly in a fresh chat.

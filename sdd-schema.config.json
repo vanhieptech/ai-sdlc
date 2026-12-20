@@ -40,7 +40,12 @@
       "TODO",
       "???"
     ],
-    "invariantPack": "corporate-banking"
+    "invariantPack": "corporate-banking",
+    "lldQuality": {
+      "enabled": true,
+      "maxTokens": 2000,
+      "maxCodeBlockLines": 15
+    }
   },
   "gatePolicy": {
     "enforcement": "gradual",

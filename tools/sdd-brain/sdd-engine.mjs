@@ -21,10 +21,13 @@ import {
   adaptDocuments,
   schemaConfigPath
 } from './schema-adapter.mjs';
+import { lintLldContent } from './lld-quality-linter.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-export const HUB_DIR = path.resolve(__dirname, '../..');
+export const HUB_DIR = process.env.SDD_HUB_DIR
+  ? path.resolve(process.env.SDD_HUB_DIR)
+  : path.resolve(__dirname, '../..');
 export const WORKSPACE_ROOT = process.env.SDD_WORKSPACE_ROOT
   ? path.resolve(process.env.SDD_WORKSPACE_ROOT)
   : path.resolve(HUB_DIR, '..');
@@ -240,11 +243,13 @@ function extractLayerItems(raw, layer) {
         defined.set(currentId, {
           id: currentId, layer, line: lineNo,
           text: line,
-          refs: new Set(), symbols: new Set(), newSymbols: new Set(),
+          refs: new Set(), symbols: new Set(), newSymbols: new Set(), operations: new Set(),
           verifiedFiles: [],
           done: isChecked ? true : (isUnchecked ? false : null)
         });
       }
+    } else if (/^\s*#{1,6}\s+/.test(line)) {
+      currentId = null;
     } else if (currentId && defined.has(currentId) && line.trim()) {
       defined.get(currentId).text += ' ' + line.trim();
     }
@@ -262,6 +267,7 @@ function extractLayerItems(raw, layer) {
       const item = defined.get(currentId);
       for (const sm of line.matchAll(/\[SYMBOL:\s*([A-Za-z_][\w$]*)\s*\]/g)) item.symbols.add(sm[1]);
       for (const nm of line.matchAll(/\[NEW_SYMBOL:\s*([A-Za-z_][\w$]*)\s*\]/g)) item.newSymbols.add(nm[1]);
+      for (const om of line.matchAll(/\[OPERATION:\s*([A-Za-z_][\w$]*)\s*\]/g)) item.operations.add(om[1]);
       for (const vm of line.matchAll(/\[VERIFIED:\s*([A-Za-z0-9_.-]+\.(?:java|ts|sql|yml|yaml))(?::(\d+))?\s*\]/g)) {
         item.verifiedFiles.push({ file: vm[1], line: vm[2] ? Number(vm[2]) : null });
       }
@@ -275,6 +281,7 @@ function extractLayerItems(raw, layer) {
       refs: [...d.refs],
       symbols: [...d.symbols],
       newSymbols: [...d.newSymbols],
+      operations: [...d.operations],
       verifiedFiles: d.verifiedFiles,
       done: d.done
     })),
@@ -301,6 +308,7 @@ function parseSddFile(absPath, sddDir, rawIn) {
 
   const { defined, docRefs } = extractLayerItems(raw, layer);
   const symbols = [...new Set([...raw.matchAll(/\[SYMBOL:\s*([A-Za-z_][\w$]*)\s*\]/g)].map(m => m[1]))];
+  const operations = [...new Set([...raw.matchAll(/\[OPERATION:\s*([A-Za-z_][\w$]*)\s*\]/g)].map(m => m[1]))];
   const verifiedFiles = [...raw.matchAll(/\[VERIFIED:\s*([A-Za-z0-9_.-]+\.(?:java|ts|sql|yml|yaml))(?::(\d+))?\s*\]/g)]
     .map(m => ({ file: m[1], line: m[2] ? Number(m[2]) : null }));
   const endpoints = [...new Set([...raw.matchAll(/\b(GET|POST|PUT|DELETE|PATCH)\s+(\/[\w\-/{}:.]+)/g)].map(m => `${m[1]} ${m[2]}`))];
@@ -327,7 +335,7 @@ function parseSddFile(absPath, sddDir, rawIn) {
     mtimeMs: fs.statSync(absPath).mtimeMs,
     tokens: Math.ceil(raw.length / 3.8),
     definedItems: defined,
-    docRefs, symbols, verifiedFiles, endpoints, topics,
+    docRefs, symbols, operations, verifiedFiles, endpoints, topics,
     tasksDone, tasksTodo, ambiguous,
     piiViolations: scanPiiTypes(raw)
   };
@@ -543,9 +551,9 @@ export function createEngine(overrides = {}) {
       if (devLinks.length > 0) lldCoveredByDev++;
       else gaps.push({ type: 'UNMAPPED_LLD', severity: 'MEDIUM', id: lld.id, doc: lld.doc, detail: 'LLD item has no TASK in development/' });
 
-      const hasAnchor = lld.symbols.length > 0 || lld.newSymbols.length > 0 || lld.verifiedFiles.length > 0;
+      const hasAnchor = lld.symbols.length > 0 || lld.newSymbols.length > 0 || (lld.operations?.length || 0) > 0 || lld.verifiedFiles.length > 0;
       if (hasAnchor) lldAnchoredToCode++;
-      else gaps.push({ type: 'UNANCHORED_LLD', severity: 'MEDIUM', id: lld.id, doc: lld.doc, detail: 'LLD item missing [SYMBOL:], [NEW_SYMBOL:], or [VERIFIED:] anchor' });
+      else gaps.push({ type: 'UNANCHORED_LLD', severity: 'MEDIUM', id: lld.id, doc: lld.doc, detail: 'LLD item missing [SYMBOL:], [NEW_SYMBOL:], [OPERATION:], or [VERIFIED:] anchor' });
 
       if (lld.refs.length === 0 && (byLayer.BRD.length > 0 || byLayer.FSD.length > 0)) {
         gaps.push({ type: 'SCOPE_CREEP', severity: 'HIGH', id: lld.id, doc: lld.doc, detail: 'Orphan LLD design item with NO upstream BR/FR reference' });
@@ -666,6 +674,62 @@ export function createEngine(overrides = {}) {
       });
     }
 
+    // [GAP 11] LLD_QUALITY (Zero-Slop anti-bloat, anti-slop, single-home & non-goals linter)
+    const lldDocs = docs.filter(d => d.layer === 'LLD');
+    const fsdTexts = docs.filter(d => d.layer === 'FSD').map(d => d.rawText || '');
+    const lldQualityCfg = schemaConfig.customOverrides?.lldQuality || {};
+    const combinedLldText = lldDocs.map(d => d.rawText || '').join('\n');
+    const featureHasNonGoals = /out of scope|non-goals|không bao gồm/i.test(combinedLldText);
+    const lldQualityFiles = [];
+    const lldQualityFindings = [];
+    if (lldQualityCfg.enabled !== false && lldDocs.length > 0) {
+      for (const lldDoc of lldDocs) {
+        const res = lintLldContent(lldDoc.rawText || '', {
+          fsdTexts,
+          maxTokens: lldQualityCfg.maxTokens ?? 2000,
+          maxCodeBlockLines: lldQualityCfg.maxCodeBlockLines ?? 15,
+          allowMissingNonGoals: lldDocs.length > 1 || featureHasNonGoals
+        });
+        lldQualityFiles.push({
+          doc: lldDoc.rel,
+          tokens: res.tokens,
+          passed: res.passed,
+          findingsCount: res.findings.length
+        });
+        for (const f of res.findings) {
+          const gap = {
+            type: f.type,
+            severity: f.severity,
+            id: path.basename(lldDoc.rel),
+            doc: lldDoc.rel,
+            detail: f.detail
+          };
+          lldQualityFindings.push(gap);
+          gaps.push(gap);
+        }
+      }
+      if (lldDocs.length > 1 && !featureHasNonGoals) {
+        const gap = {
+          type: 'LLD_MISSING_NON_GOALS',
+          severity: 'WARN',
+          id: path.basename(lldDocs[0].rel),
+          doc: lldDocs[0].rel,
+          detail: 'Missing "Out of Scope / Non-Goals" section across split LLD files (increases risk of AI scope creep during codegen).'
+        };
+        lldQualityFindings.push(gap);
+        gaps.push(gap);
+      }
+    } else {
+      for (const lldDoc of lldDocs) {
+        lldQualityFiles.push({
+          doc: lldDoc.rel,
+          tokens: lldDoc.tokens ?? Math.ceil((lldDoc.rawText || '').length / 3.8),
+          passed: true,
+          findingsCount: 0
+        });
+      }
+    }
+
     const severityOverrides = schemaConfig.gatePolicy?.severityOverrides || {};
     if (schemaConfig.gatePolicy?.enforcement === 'gradual') {
       for (const gap of gaps) {
@@ -681,6 +745,9 @@ export function createEngine(overrides = {}) {
     const tasksTodo = docs.reduce((s, d) => s + d.tasksTodo, 0);
     const blockers = gaps.filter(g => g.severity === 'BLOCKER').length;
     const highs = gaps.filter(g => g.severity === 'HIGH').length;
+    const warns = gaps.filter(g => g.severity === 'WARN').length;
+    const totalLldTokens = lldQualityFiles.reduce((s, f) => s + (f.tokens || 0), 0);
+    const maxFileLldTokens = lldQualityFiles.reduce((m, f) => Math.max(m, f.tokens || 0), 0);
 
     return {
       id: featId,
@@ -699,7 +766,14 @@ export function createEngine(overrides = {}) {
         endToEndBrPct: pct(brEndToEnd, byLayer.BRD.length)
       },
       readyForCode: blockers === 0 && highs === 0 && byLayer.LLD.length > 0,
-      gapSummary: { total: gaps.length, blockers, highs },
+      gapSummary: { total: gaps.length, blockers, highs, warns },
+      lldQuality: {
+        totalTokens: totalLldTokens,
+        maxFileTokens: maxFileLldTokens,
+        files: lldQualityFiles,
+        passed: lldQualityFindings.every(f => f.severity !== 'HIGH'),
+        findings: lldQualityFindings
+      },
       symbols: [...new Set(docs.flatMap(d => d.symbols))],
       endpoints: [...new Set(docs.flatMap(d => d.endpoints))],
       topics: [...new Set(docs.flatMap(d => d.topics))],
@@ -736,7 +810,8 @@ export function createEngine(overrides = {}) {
       };
     }
 
-    if (repos.length > 0 && (rebuildGraphify || gitHeadChanged || (!overrides.skipAutoGraphify && !fs.existsSync(graphifyJson)))) {
+    const skipAutoGraphify = Boolean(overrides.skipAutoGraphify || process.env.SDD_SKIP_AUTO_GRAPHIFY === '1');
+  if (repos.length > 0 && (rebuildGraphify || gitHeadChanged || (!skipAutoGraphify && !fs.existsSync(graphifyJson)))) {
       if (sh('graphify extract . --code-only && graphify cluster-only . --no-label', workspaceRoot) !== null) {
         actions.push('Rebuilt Graphify (--code-only --no-label)');
       }
@@ -900,13 +975,13 @@ function writeReports(s, dashboardFile, traceReportFile) {
     `> Synced: ${s.lastSyncIso} (${s.durationMs}ms) | Gaps: **${s.traceabilityGaps.length}** | Drift: **${s.driftAlerts.length}** | PII: **${s.piiAlerts.length}**`,
     '',
     '## Feature Readiness Matrix',
-    '| Feature | Preset | Ready for Code? | BRD->FSD | FSD->LLD | LLD->Dev | Code Verified | Blockers / Highs |',
-    '| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |',
+    '| Feature | Preset | Ready for Code? | BRD->FSD | FSD->LLD | LLD->Dev | Code Verified | LLD Tokens | Blockers / Highs |',
+    '| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |',
     ...(featList.length
       ? featList.map(f =>
-          `| \`${f.id}\` | ${f.preset || '—'} | ${f.readyForCode ? '**PASS**' : '**BLOCKED**'} | ${fmtPct(f.coverage.brdToFsdPct)} | ${fmtPct(f.coverage.fsdToLldPct)} | ${fmtPct(f.coverage.lldToDevPct)} | ${fmtPct(f.coverage.codeVerifiedPct)} | ${f.gapSummary.blockers} / ${f.gapSummary.highs} |`
+          `| \`${f.id}\` | ${f.preset || '—'} | ${f.readyForCode ? '**PASS**' : '**BLOCKED**'} | ${fmtPct(f.coverage.brdToFsdPct)} | ${fmtPct(f.coverage.fsdToLldPct)} | ${fmtPct(f.coverage.lldToDevPct)} | ${fmtPct(f.coverage.codeVerifiedPct)} | ~${f.lldQuality?.totalTokens ?? 0}t | ${f.gapSummary.blockers} / ${f.gapSummary.highs} |`
         )
-      : ['| _(No features yet)_ | | | | | | | |']),
+      : ['| _(No features yet)_ | | | | | | | | |']),
     '',
     '## Repositories (Live Working Tree)',
     '| Repo | Status | Branch | HEAD | Uncommitted Files | CodeGraph |',
@@ -959,17 +1034,21 @@ function parseReuseOnlyItems(sddDir, featureId) {
     .map(d => path.join(designRoot, d.name));
 
   for (const dir of dirs) {
-    const lldPath = path.join(dir, 'lld.md');
-    if (!fs.existsSync(lldPath)) continue;
-    const raw = fs.readFileSync(lldPath, 'utf8');
-    for (const line of raw.split(/\r?\n/)) {
-      if (!/REUSE_ONLY/i.test(line)) continue;
-      for (const m of line.matchAll(/`([A-Za-z0-9_.-]+)`/g)) {
-        const token = m[1];
-        if (!/^REUSE_ONLY$/i.test(token)) items.add(token);
-      }
-      for (const sm of line.matchAll(/\[SYMBOL:\s*([A-Za-z_][\w$]*)\s*\]/g)) {
-        items.add(sm[1]);
+    const lldFiles = fs.readdirSync(dir, { withFileTypes: true })
+      .filter(e => e.isFile() && /^lld.*\.md$/i.test(e.name))
+      .map(e => path.join(dir, e.name))
+      .sort();
+    for (const lldPath of lldFiles) {
+      const raw = fs.readFileSync(lldPath, 'utf8');
+      for (const line of raw.split(/\r?\n/)) {
+        if (!/REUSE_ONLY/i.test(line)) continue;
+        for (const m of line.matchAll(/`([A-Za-z0-9_.-]+)`/g)) {
+          const token = m[1];
+          if (!/^REUSE_ONLY$/i.test(token)) items.add(token);
+        }
+        for (const sm of line.matchAll(/\[SYMBOL:\s*([A-Za-z_][\w$]*)\s*\]/g)) {
+          items.add(sm[1]);
+        }
       }
     }
   }

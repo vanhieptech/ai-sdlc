@@ -35,7 +35,12 @@ export const DEFAULT_SCHEMA_CONFIG = {
       extractBacktickOperations: true
     },
     ambiguityMarkers: ['[AMBIGUOUS]', 'TBD', 'TBA', 'TODO', '???'],
-    invariantPack: 'corporate-banking'
+    invariantPack: 'corporate-banking',
+    lldQuality: {
+      enabled: true,
+      maxTokens: 2000,
+      maxCodeBlockLines: 15
+    }
   },
   gatePolicy: {
     enforcement: 'gradual',
@@ -365,6 +370,7 @@ function emptyItem(id, layer, line, text, done = null) {
     refs: [],
     symbols: [],
     newSymbols: [],
+    operations: [],
     verifiedFiles: [],
     done
   };
@@ -372,9 +378,11 @@ function emptyItem(id, layer, line, text, done = null) {
 
 function attachAnchorsToItem(item, text, config) {
   const anchors = extractCodeAnchors(text, config);
+  if (!item.operations) item.operations = [];
   for (const a of anchors) {
     if (a.kind === 'symbol' && !item.symbols.includes(a.symbol)) item.symbols.push(a.symbol);
     if (a.kind === 'newSymbol' && !item.newSymbols.includes(a.symbol)) item.newSymbols.push(a.symbol);
+    if (a.kind === 'operation' && !item.operations.includes(a.operationId)) item.operations.push(a.operationId);
     if (a.kind === 'file') item.verifiedFiles.push({ file: a.file, line: a.line, implicit: Boolean(a.implicit) });
   }
   return item;
@@ -461,6 +469,7 @@ function finishDoc(docMeta, raw, partial, config) {
   });
 
   const symbols = [...new Set([...(partial.symbols || []), ...anchors.symbols, ...definedItems.flatMap(i => i.symbols || [])])];
+  const operations = [...new Set([...(partial.operations || []), ...anchors.operations, ...definedItems.flatMap(i => i.operations || [])])];
   const verifiedFiles = [];
   const seenFiles = new Set();
   for (const vf of [...(partial.verifiedFiles || []), ...anchors.verifiedFiles, ...definedItems.flatMap(i => i.verifiedFiles || [])]) {
@@ -492,6 +501,7 @@ function finishDoc(docMeta, raw, partial, config) {
     definedItems,
     docRefs: [...new Set([...(partial.docRefs || []), ...definedItems.flatMap(i => i.refs)])],
     symbols,
+    operations,
     verifiedFiles,
     endpoints,
     topics,
@@ -828,6 +838,7 @@ export function adaptDocument(docMeta, raw, config, defaultPhaseParser) {
       definedItems: parsed.definedItems,
       docRefs: parsed.docRefs,
       symbols: parsed.symbols,
+      operations: parsed.operations,
       verifiedFiles: parsed.verifiedFiles
     }, schema);
     withAnchors.piiViolations = parsed.piiViolations;

@@ -1,5 +1,5 @@
 // tools/sdd-brain/mcp-server.mjs
-// Pure Stdio JSON-RPC 2.0 MCP Server with <20ms Read-Time Freshness Barrier (5 tools)
+// Pure Stdio JSON-RPC 2.0 MCP Server with <20ms Read-Time Freshness Barrier (7 tools)
 // Zero external dependencies (Node.js 20+ pure ESM)
 import fs from 'node:fs';
 import path from 'node:path';
@@ -9,6 +9,7 @@ import {
   checkStaleness, syncAll
 } from './sdd-engine.mjs';
 import { partitionFeature } from './domain-compiler.mjs';
+import { createContinuityManager, VALID_PHASES } from './continuity.mjs';
 
 export const TOOLS = [
   {
@@ -59,6 +60,33 @@ export const TOOLS = [
         rule: { type: 'string' },
         evidence: { type: 'string' },
         severity: { type: 'string', enum: ['critical', 'normal'] }
+      }
+    }
+  },
+  {
+    name: 'sdd_save_checkpoint',
+    description: 'Saves a compact 0-token session checkpoint (.kiro/memory/checkpoints/<feature>.json + SESSION-HANDOFF.md <=600t) capturing phase, decisions, blockers, nextAction, pointers, SDD hashes, and repo HEADs.',
+    inputSchema: {
+      type: 'object',
+      required: ['featureId', 'phase', 'nextAction'],
+      properties: {
+        featureId: { type: 'string' },
+        phase: { type: 'string', enum: VALID_PHASES },
+        completed: { type: 'array', items: { type: 'string' } },
+        decisions: { type: 'array', items: { type: 'string' } },
+        blockers: { type: 'array', items: { type: 'string' } },
+        nextAction: { type: 'string' },
+        pointers: { type: 'array', items: { type: 'string' } }
+      }
+    }
+  },
+  {
+    name: 'sdd_resume_context',
+    description: '0-re-ingest entrypoint for a brand-new chat. Runs <20ms freshness barrier, diffs SDD hashes & git state since the last checkpoint, and returns a compact Resume Packet (<=800 tokens).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        featureId: { type: 'string', description: 'Optional feature ID. Defaults to the most recently checkpointed feature.' }
       }
     }
   }
@@ -138,6 +166,7 @@ function handleToolCall(name, args = {}) {
         phasesPresent: f.phasesPresent,
         counts: f.counts,
         coverage: f.coverage,
+        lldQuality: f.lldQuality,
         gaps: f.gaps,
         codeDrift: f.codeDrift,
         matrixRows: f.matrixRows
@@ -172,6 +201,16 @@ function handleToolCall(name, args = {}) {
     return `Recorded lesson into episodes.jsonl (Prompt Cache untouched): ${JSON.stringify(entry)}`;
   }
 
+  if (name === 'sdd_save_checkpoint') {
+    const continuity = createContinuityManager();
+    return JSON.stringify(continuity.saveCheckpoint(args || {}));
+  }
+
+  if (name === 'sdd_resume_context') {
+    const continuity = createContinuityManager();
+    return JSON.stringify(continuity.resumeContext(args || {}));
+  }
+
   throw new Error(`Unknown tool: ${name}`);
 }
 
@@ -192,7 +231,7 @@ export function startMcpServer() {
           result: {
             protocolVersion: params?.protocolVersion || '2024-11-05',
             capabilities: { tools: {} },
-            serverInfo: { name: 'sdd-brain', version: '5.0.0' }
+            serverInfo: { name: 'sdd-brain', version: '6.0.0' }
           }
         });
       }

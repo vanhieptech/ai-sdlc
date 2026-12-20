@@ -1,8 +1,8 @@
 ---
 inclusion: manual
-description: v5 SDD Gap Closer — partitions raw BA FSD markdown, triangulates BRD vs FSD vs live code into 4 states, outputs gap-clarification.md, and grows ontology.json.
+description: v6 SDD Gap Closer — resumes via sdd_resume_context, partitions raw BA FSD markdown, triangulates BRD vs FSD vs live code, outputs gap-clarification.md, and saves checkpoint.
 ---
-# Skill v5: Corporate Banking SDD Gap Closer & 3-Way Alignment (BRD <-> FSD <-> Code)
+# Skill v6: Corporate Banking SDD Gap Closer & 3-Way Alignment (BRD <-> FSD <-> Code)
 
 ## Input
 - Feature ID: `{{FEATURE_ID}}` (folder: `sdd/requirements/{{FEATURE_ID}}/`)
@@ -13,7 +13,8 @@ description: v5 SDD Gap Closer — partitions raw BA FSD markdown, triangulates 
 - **ALWAYS** start with `sdd-brain:sdd_partition_feature` to scope work to the Top 1-4 repos and Top 15 candidate symbols.
 - **NEVER** mutate `.kiro/steering/` mid-task (preserves Prompt Cache). Record permanent rules strictly via `sdd-brain:sdd_record_lesson`.
 
-## PHASE 1 — 0-Token Partitioning & Intake (Mode: DISCOVER)
+## PHASE 1 — Continuity Resume & 0-Token Partitioning (Mode: DISCOVER)
+0. If continuing an existing feature in a new chat, call `sdd-brain:sdd_resume_context(featureId="{{FEATURE_ID}}")` FIRST to inherit decisions and delta without re-ingesting the repo.
 1. Call `sdd-brain:sdd_partition_feature(featureId="{{FEATURE_ID}}")`.
    - Read ONLY the returned `partitionedRepos`, `candidateEntrypointsAndSymbols`, and matching `sdd/domains/_generated/<repo>.blueprint.md` files.
 2. Call `sdd-brain:sdd_get_context(featureOrDomain="{{FEATURE_ID}}", includeRawMarkdown=true)` and `sdd-brain:sdd_traceability_matrix(featureId="{{FEATURE_ID}}")`.
@@ -68,8 +69,10 @@ Run `node tools/sdd-brain/cli.mjs sync`, then write `sdd/requirements/{{FEATURE_
 - Edits to `fsd.md` / `brd.md` and new BA terms to append to `sdd/ontology.json`.
 ```
 
+Call `sdd-brain:sdd_save_checkpoint(featureId="{{FEATURE_ID}}", phase="GAP_CLOSE", completed=["Discovery & 3-way triangulation"], decisions=[...], blockers=[...], nextAction="Review gap-clarification.md and rerun @sdd-gap-closer.md Mode=CLOSE", pointers=["sdd/requirements/{{FEATURE_ID}}/fsd.md", "sdd/requirements/{{FEATURE_ID}}/gap-clarification.md"])`.
+
 ## PHASE 5 — Close Gaps & Feed Ontology Flywheel (Mode: CLOSE)
 1. Update `fsd.md` (and `brd.md` if revised); resolve all `[CONFLICT_WITH_CODE]`, `[LEGACY_UNDOCUMENTED]`, `[AMBIGUOUS]`, `UNCOVERED_BR`, and `NUMERIC_CONFLICT`.
 2. Mark resolved rows `[RESOLVED]` in `gap-clarification.md`.
 3. Append any newly discovered BA domain terms to `sdd/ontology.json` and permanent rules via `sdd-brain:sdd_record_lesson`.
-4. Run `node tools/sdd-brain/cli.mjs sync` and confirm zero blockers before invoking `@sdd-generate-lld.md`.
+4. Run `node tools/sdd-brain/cli.mjs sync` and confirm zero blockers, then call `sdd-brain:sdd_save_checkpoint(featureId="{{FEATURE_ID}}", phase="GAP_CLOSE", completed=["Closed all gaps"], decisions=[...], blockers=[], nextAction="Run @sdd-generate-lld.md for {{FEATURE_ID}} in a fresh chat", pointers=["sdd/requirements/{{FEATURE_ID}}/fsd.md", "sdd/requirements/{{FEATURE_ID}}/gap-clarification.md"])`.

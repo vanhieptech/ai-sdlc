@@ -86,10 +86,11 @@ See [PLAYBOOK.md](PLAYBOOK.md) for the complete Kiro IDE & SDLC test playbook (F
 
 1. **Drop BA docs:** Place `brd.md` and raw `fsd-raw.md` in `sdd/requirements/<FEATURE_ID>/`.
 2. **Align 3 ways:** Run `@sdd-gap-closer.md` in Kiro (uses `sdd_partition_feature` -> outputs structured `fsd.md` + `gap-clarification.md`).
-3. **Design LLD & tasks:** Run `@sdd-generate-lld.md` (reuses `shared-primitives.md`, `<repo>.dna.md`, `golden-references.md`, defines Write-Scope Contract).
-4. **Pre-Code Readiness Gate (0-token):**
+3. **Design Zero-Slop LLD & tasks:** Run `@sdd-generate-lld.md` (v6: 2-phase Decision Lock, Delta-Only/Pointer-First/Single-Home 6-section template, `shared-primitives.md` reuse, progressive split `lld-index.md` + `lld-<slice>.md`).
+4. **Pre-Code Readiness & Anti-Slop Gate (0-token):**
    ```bash
    node tools/sdd-brain/cli.mjs gate <FEATURE_ID>
+   node tools/sdd-brain/cli.mjs lint-lld sdd/design/<FEATURE_ID>/lld.md --fsd sdd/requirements/<FEATURE_ID>/fsd.md
    ```
 5. **Implement one task:** Run `@sdd-implement-task.md` in Kiro (`Search-Before-Write`, Blast Radius check, Repo DNA fidelity).
 6. **Post-Codegen Diff Verifier (0-token):**
@@ -121,12 +122,16 @@ node tools/sdd-brain/cli.mjs remove-repo mfe-fx-transfer --delete
 | Command | Description |
 | :--- | :--- |
 | `node tools/sdd-brain/cli.mjs daemon` | Run the 3-lane real-time FSEvents daemon |
-| `node tools/sdd-brain/cli.mjs mcp` | Start the stdio JSON-RPC 2.0 MCP server (5 tools) |
+| `node tools/sdd-brain/cli.mjs mcp` | Start the stdio JSON-RPC 2.0 MCP server (7 tools) |
 | `node tools/sdd-brain/cli.mjs sync [--compile] [--graphify]` | Sync state, optionally recompile blueprints/DNA or rebuild Graphify (`--code-only`) |
 | `node tools/sdd-brain/cli.mjs init-schema [--dry-run] [--force] [--strict] [--json]` | 0-token scan of hub `sdd/` + sibling repos; writes `sdd-schema.config.json` (`--dry-run` preview, `--force` overwrite with `.bak.<timestamp>`, `--strict` enforcement) |
 | `node tools/sdd-brain/cli.mjs compile` | Auto-compile Domain Blueprints, Repo DNA (`.dna.md`), and `shared-primitives.md` (0-token) |
 | `node tools/sdd-brain/cli.mjs partition <featureId>` | Run `<50ms` bilingual Vertical Slice Partitioner on `sdd/requirements/<featureId>/` |
-| `node tools/sdd-brain/cli.mjs gate [featureId]` | Enforce 10-point Pre-Code Readiness Gate |
+| `node tools/sdd-brain/cli.mjs gate [featureId]` | Enforce 10-point Pre-Code Readiness Gate + Zero-Slop LLD quality linter (blocks on `LLD_TOKEN_BLOAT`, `LLD_PSEUDOCODE_BLOAT`, `LLD_INTERNAL_DUPLICATION`; warns on `LLD_AI_SLOP`, `LLD_COPIED_FSD`, `LLD_MISSING_NON_GOALS`) |
+| `node tools/sdd-brain/cli.mjs lint-lld <lldPath> [--fsd <fsdPath>] [--max-tokens <N>] [--max-code-lines <N>] [--json]` | Run standalone 0-token Zero-Slop LLD quality linter on a single LLD file |
+| `node tools/sdd-brain/cli.mjs resume [featureId] [--json]` | Print compact Cross-Chat Resume Packet (`<=800` tokens) with delta since last checkpoint |
+| `node tools/sdd-brain/cli.mjs checkpoint <featureId> --phase <PHASE> --next "<action>"` | Save manual 0-token checkpoint & regenerate `.kiro/memory/SESSION-HANDOFF.md` (`<=600` tokens) |
+| `node tools/sdd-brain/cli.mjs sync-to <target-hub-dir> [--dry-run] [--json]` | Safely sync v6 framework allowlist into another hub with SHA-256 preservation proof |
 | `node tools/sdd-brain/cli.mjs verify-diff [featureId] [--strict]` | Check Write-Scope (`REUSE_ONLY`), regex + `ast-grep` banking invariants, duplicate primitives, missing tests, and code drift. `--strict` fails on warning-level AST findings |
 | `node tools/sdd-brain/cli.mjs add-repo <url\|name> [--workspace <domain>] [--branch <branch>] [--name <name>] [--skip-tools]` | Clone new repo or warm-restore from `.detached/`, init CodeGraph (`-i`), compile Blueprint/DNA, and update `workspaces/<domain>.code-workspace` |
 | `node tools/sdd-brain/cli.mjs remove-repo <name> [--workspace <domain>] [--delete] [--force] [--skip-tools]` | Guard uncommitted changes, archive Blueprint/DNA, clean `.code-workspace`, detach to `.detached/` (or delete with `--delete`), and rebuild index |
@@ -140,6 +145,8 @@ node tools/sdd-brain/cli.mjs remove-repo mfe-fx-transfer --delete
 3. `sdd_traceability_matrix` — Full `BRD -> FSD -> LLD -> TASK -> Code` matrix and gap breakdown.
 4. `sdd_partition_feature` — 0-token bilingual Vertical Slice Partitioner (`Top 1-4` repos, `Top 15` symbols).
 5. `sdd_record_lesson` — Cache-safe append to `.kiro/memory/episodes.jsonl` (never edits `.kiro/steering/` mid-task).
+6. `sdd_save_checkpoint` — Saves compact checkpoint (`.kiro/memory/checkpoints/<feature>.json` + `SESSION-HANDOFF.md <=600t`) with SDD hashes & repo HEADs.
+7. `sdd_resume_context` — New-chat 0-re-ingest entrypoint returning Resume Packet (`<=800t`) with real-time delta since last checkpoint.
 
 ## ast-grep Corporate Banking Guardrails
 
@@ -175,6 +182,7 @@ If `ast-grep` is missing, `verify-diff` logs one `[INFO]` line and keeps the exi
 
 On a new machine: `node tools/sdd-brain/cli.mjs init-schema --dry-run` then `--force`, then `sync`.
 
-## 10-Point Gap Engine
+## 10-Point Gap Engine + Zero-Slop LLD Quality Linter
 
-`UNCOVERED_BR` · `UNCOVERED_FR` · `UNMAPPED_LLD` · `GHOST_REF` · `CODE_DRIFT` (downgraded to `INFO: REPO_DETACHED` when a repo is temporarily removed) · `SCOPE_CREEP` · `AMBIGUOUS_SPEC` · `NUMERIC_CONFLICT` · `MISSING_BANKING_INVARIANT` · `UNANCHORED_LLD`
+- **Traceability & Spec Gaps:** `UNCOVERED_BR` · `UNCOVERED_FR` · `UNMAPPED_LLD` · `GHOST_REF` · `CODE_DRIFT` (downgraded to `INFO: REPO_DETACHED` when a repo is temporarily removed) · `SCOPE_CREEP` · `AMBIGUOUS_SPEC` · `NUMERIC_CONFLICT` · `MISSING_BANKING_INVARIANT` · `UNANCHORED_LLD` (now also accepts `[OPERATION:]`)
+- **LLD Quality Gates (0-token):** `LLD_TOKEN_BLOAT` (`HIGH`) · `LLD_PSEUDOCODE_BLOAT` (`HIGH`) · `LLD_INTERNAL_DUPLICATION` (`HIGH`) · `LLD_AI_SLOP` (`WARN`) · `LLD_COPIED_FSD` (`WARN`) · `LLD_MISSING_NON_GOALS` (`WARN`)

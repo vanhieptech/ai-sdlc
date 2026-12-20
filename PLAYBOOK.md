@@ -28,12 +28,14 @@ cd ai-sdlc
 2. Bấm `Cmd + Shift + P` → **`Kiro: Open user MCP config (JSON)`** (`~/.kiro/settings/mcp.json`):
    - Chỉ có **`codegraph`** và **`sdd-brain`** (KHÔNG có `graphify`, `gitnexus`, `serena`).
    - Cả hai server đều có `env.PATH` chứa thư mục chứa `node` và `~/.local/bin`.
-3. Kiểm tra **5 tools** của `sdd-brain` đang hiển thị trong Kiro MCP panel:
+3. Kiểm tra **7 tools** của `sdd-brain` đang hiển thị trong Kiro MCP panel:
    - `sdd_get_context`
    - `sdd_check_drift`
    - `sdd_traceability_matrix`
    - `sdd_partition_feature`
    - `sdd_record_lesson`
+   - `sdd_save_checkpoint`
+   - `sdd_resume_context`
 4. **Test `<20ms` Read-Time Freshness Barrier:**
    - Sửa nhẹ một dòng trong `sdd/requirements/SAMPLE-001-fx-quote-lock/brd.md`, lưu file (`Cmd + S`), và gửi prompt ngay trong Kiro:
      ```text
@@ -63,17 +65,18 @@ cd ai-sdlc
    **PASS:** Kiro gọi `sdd_partition_feature` trước khi đọc code, sinh `fsd.md` chuẩn `FR-xx`/`AC-xx` và `gap-clarification.md` với bảng câu hỏi Option 1 / Option 2.
 4. *(Nhớ xóa thư mục `sdd/requirements/DEMO-001-fx-raw/` sau khi test xong nếu không muốn giữ trong repo.)*
 
-### Kịch bản B — Pha 2: Pre-Code Readiness Gate (Chặn & Cho qua)
+### Kịch bản B — Pha 2: Pre-Code Readiness & Zero-Slop LLD Gate (Chặn & Cho qua)
 1. **Case PASS (feature mẫu sạch):**
    ```bash
    node tools/sdd-brain/cli.mjs gate SAMPLE-001-fx-quote-lock
+   node tools/sdd-brain/cli.mjs lint-lld sdd/design/SAMPLE-001-fx-quote-lock/lld.md --fsd sdd/requirements/SAMPLE-001-fx-quote-lock/fsd.md
    ```
-   **PASS:** Exit `0`, `BRD->FSD:100% | FSD->LLD:100% | Blockers:0 | Highs:0`.
-2. **Case BLOCKED (LLD chưa đủ / còn TBD):**
+   **PASS:** Exit `0`, `BRD->FSD:100% | FSD->LLD:100% | LLD:~<N>t | Blockers:0 | Highs:0 | Warns:0`.
+2. **Case BLOCKED (LLD chưa đủ / còn TBD / phình token / lặp nội bộ):**
    ```text
    Chạy @sdd-generate-lld.md cho DEMO-001
    ```
-   **PASS:** Dừng lại ở Step 0 nếu `DEMO-001` còn `[AMBIGUOUS]` / `UNCOVERED_BR` / `NUMERIC_CONFLICT`.
+   **PASS:** Dừng lại ở Step 0 nếu `DEMO-001` còn `[AMBIGUOUS]` / `UNCOVERED_BR` / `NUMERIC_CONFLICT`; khi sạch, khóa Decision Lock (Pha 1 ~20 dòng) trước khi sinh `lld.md` (hoặc `lld-index.md` + `lld-<slice>.md`) và ép qua linter 0-token.
 
 ### Kịch bản C — Pha 3: Governed Codegen & `verify-diff`
 Trong Kiro IDE:
@@ -122,6 +125,16 @@ node tools/sdd-brain/cli.mjs remove-repo <repo-name> --delete
    **PASS:** Kiro gọi `sdd-brain:sdd_record_lesson` (append vào `.kiro/memory/episodes.jsonl`) và KHÔNG sửa `.kiro/steering/`.
 2. Chạy bộ 5 bài test hành vi AI theo `@run-ai-eval.md` (mục tiêu: **5/5 PASS**).
 3. Cuối tuần chạy `@consolidate-memory.md` để gom bài học về steering và kiểm tra lại token budget bằng `node tools/sdd-brain/cli.mjs test`.
+
+### Kịch bản G — Cross-Chat Continuity (Mở chat mới, 0 Re-Ingest)
+```bash
+# Lưu checkpoint thủ công (hoặc tự động ở cuối mỗi workflow v6)
+node tools/sdd-brain/cli.mjs checkpoint SAMPLE-001 --phase LLD_READY --next "Run TASK-01"
+
+# Kiểm tra Resume Packet (<= 800 tokens)
+node tools/sdd-brain/cli.mjs resume SAMPLE-001
+```
+Trong chat mới trên Kiro / Cursor, chỉ gõ 1 dòng: `Gọi sdd_resume_context cho <FEATURE_ID> và tiếp tục bước tiếp theo.`
 
 ---
 
